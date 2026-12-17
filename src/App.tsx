@@ -1,0 +1,827 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, Play, Square, X } from "lucide-react";
+import { CodeExportView } from "./components/CodeExportView";
+import { ExecutionPanel } from "./components/ExecutionPanel";
+import { NodeInspector } from "./components/NodeInspector";
+import { NodePalette } from "./components/NodePalette";
+import { TemplatesView } from "./components/TemplatesView";
+import { WorkflowCanvas } from "./components/WorkflowCanvas";
+import { STARTER_WORKFLOWS, type ProviderModelOption } from "./data/presets";
+import type {
+  ExecutionLogEntry,
+  NodeData,
+  NodeRunState,
+  PaletteTemplate,
+  Workflow,
+  WorkflowNode,
+} from "./types/workflow";
+import {
+  autoLayoutNodes,
+  getTopologicalOrder,
+  resolveNodeProviderConfig,
+  wouldCreateCycle,
+} from "./utils/workflowEngine";
+import type {
+  ProviderHealth,
+  ProviderTokens,
+} from "./components/ProviderConfigSection";
+
+type WorkspaceView = "canvas" | "workflows" | "execution" | "export";
+
+const STORAGE_KEY_WORKFLOWS = "relay_studio_workflows_v1";
+const STORAGE_KEY_ACTIVE_ID = "relay_studio_active_id_v1";
+const STORAGE_KEY_THEME = "relay_studio_theme_v1";
+const STORAGE_KEY_FONT_SIZE = "relay_studio_font_size_v1";
+
+function loadInitialWorkflows(): Workflow[] {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_WORKFLOWS);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Workflow[];
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // Fallback to starter blueprints
+  }
+  return STARTER_WORKFLOWS;
+}
+
+export default function App() {
+  const [workflows, setWorkflows] = useState<Workflow[]>(loadInitialWorkflows);
+  const [activeWorkflowId, setActiveWorkflowId] = useState<string>(() => {
+    const saved = localStorage.getItem(STORAGE_KEY_ACTIVE_ID);
+    const list = loadInitialWorkflows();
+    if (saved && list.some((w) => w.id === saved)) return saved;
+    return list[0].id;
+  });
+
+  const [view, setView] = useState<WorkspaceView>("canvas");
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    return localStorage.getItem(STORAGE_KEY_THEME) === "dark";
+  });
+  const [fontSize, setFontSize] = useState<number>(() => {
+    const raw = Number(localStorage.getItem(STORAGE_KEY_FONT_SIZE));
+    if (Number.isFinite(raw) && raw >= 13 && raw <= 19) return raw;
+    return 16;
+  });
+
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [runStates, setRunStates] = useState<Record<string, NodeRunState>>({});
+  const [executionLogs, setExecutionLogs] = useState<ExecutionLogEntry[]>([]);
+  const [isRunning, setIsRunning] = useState(false);
+  const [providerHealth, setProviderHealth] = useState<ProviderHealth>({
+    gemini: true,
+    groq: false,
+    litellm: true,
+  });
+  const [providerTokens, setProviderTokens] = useState<ProviderTokens>({
+    groq: "",
+    litellm: "",
+  });
+  const [dynamicModels, setDynamicModels] = useState<
+    Partial<Record<"groq" | "litellm", ProviderModelOption[]>>
+  >({});
+  const [notice, setNotice] = useState<{
+    type: "info" | "error" | "success";
+    text: string;
+  } | null>(null);
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    document.documentElement.style.fontSize = `${fontSize}px`;
+    localStorage.setItem(STORAGE_KEY_FONT_SIZE, String(fontSize));
+  }, [fontSize]);
+
+  useEffect(() => {
+    fetch("/api/health")
+      .then((r) => r.json())
+      .then((data: { providers?: ProviderHealth }) => {
+        if (data?.providers) {
+          setProviderHealth(data.providers);
+        }
+      })
+      .catch(() => {
+        // Ignore transient health check errors
+      });
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", isDark);
+    localStorage.setItem(STORAGE_KEY_THEME, isDark ? "dark" : "light");
+  }, [isDark]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_WORKFLOWS, JSON.stringify(workflows));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [workflows]);
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEY_ACTIVE_ID, activeWorkflowId);
+  }, [activeWorkflowId]);
+
+  const activeWorkflow = useMemo(
+    () =>
+      workflows.find((w) => w.id === activeWorkflowId) ??
+      workflows[0] ??
+      STARTER_WORKFLOWS[0],
+    [workflows, activeWorkflowId]
+  );
+
+  const selectedNode = useMemo(
+    () =>
+      activeWorkflow.nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [activeWorkflow.nodes, selectedNodeId]
+  );
+
+  const updateActiveWorkflow = useCallback(
+    (updater: (wf: Workflow) => Workflow) => {
+      setWorkflows((prev) =>
+        prev.map((w) =>
+          w.id === activeWorkflow.id
+            ? { ...updater(w), updatedAt: new Date().toISOString() }
+            : w
+        )
+      );
+    },
+    [activeWorkflow.id]
+  );
+
+  const handleMoveNode = useCallback(
+    (nodeId: string, position: { x: number; y: number }) => {
+      updateActiveWorkflow((wf) => ({
+        ...wf,
+        nodes: wf.nodes.map((n) =>
+          n.id === nodeId ? { ...n, position } : n
+        ),
+      }));
+    },
+    [updateActiveWorkflow]
+  );
+
+  const handleUpdateNode = useCallback(
+    (nodeId: string, patch: Partial<NodeData>) => {
+      updateActiveWorkflow((wf) => ({
+        ...wf,
+        nodes: wf.nodes.map((n) =>
+          n.id === nodeId ? { ...n, data: { ...n.data, ...patch } } : n
+        ),
+      }));
+    },
+    [updateActiveWorkflow]
+  );
+
+  const handleAddNodeAt = useCallback(
+    (template: PaletteTemplate, position: { x: number; y: number }) => {
+      const newNode: WorkflowNode = {
+        id: `node-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        type: template.type,
+        position,
+        data: { ...template.defaultData },
+      };
+      updateActiveWorkflow((wf) => ({
+        ...wf,
+        nodes: [...wf.nodes, newNode],
+      }));
+      setSelectedNodeId(newNode.id);
+      setSelectedEdgeId(null);
+      setView("canvas");
+    },
+    [updateActiveWorkflow]
+  );
+
+  const handleQuickAdd = useCallback(
+    (template: PaletteTemplate) => {
+      const count = activeWorkflow.nodes.length;
+      const col = count % 4;
+      const row = Math.floor(count / 4);
+      handleAddNodeAt(template, {
+        x: 96 + col * 304,
+        y: 96 + row * 192,
+      });
+    },
+    [activeWorkflow.nodes.length, handleAddNodeAt]
+  );
+
+  const handleDeleteNode = useCallback(
+    (nodeId: string) => {
+      updateActiveWorkflow((wf) => ({
+        ...wf,
+        nodes: wf.nodes.filter((n) => n.id !== nodeId),
+        edges: wf.edges.filter(
+          (e) => e.source !== nodeId && e.target !== nodeId
+        ),
+      }));
+      if (selectedNodeId === nodeId) {
+        setSelectedNodeId(null);
+      }
+    },
+    [updateActiveWorkflow, selectedNodeId]
+  );
+
+  const handleConnect = useCallback(
+    (sourceId: string, targetId: string) => {
+      const exists = activeWorkflow.edges.some(
+        (e) => e.source === sourceId && e.target === targetId
+      );
+      if (exists) return;
+
+      if (
+        wouldCreateCycle(
+          activeWorkflow.nodes,
+          activeWorkflow.edges,
+          sourceId,
+          targetId
+        )
+      ) {
+        setNotice({
+          type: "error",
+          text: "Cannot connect nodes in a cycle. Agent workflows require a directed acyclic graph.",
+        });
+        return;
+      }
+
+      const newEdge = {
+        id: `edge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        source: sourceId,
+        target: targetId,
+      };
+
+      updateActiveWorkflow((wf) => ({
+        ...wf,
+        edges: [...wf.edges, newEdge],
+      }));
+      setSelectedEdgeId(newEdge.id);
+      setSelectedNodeId(null);
+    },
+    [activeWorkflow.edges, activeWorkflow.nodes, updateActiveWorkflow]
+  );
+
+  const handleDeleteEdge = useCallback(
+    (edgeId: string) => {
+      updateActiveWorkflow((wf) => ({
+        ...wf,
+        edges: wf.edges.filter((e) => e.id !== edgeId),
+      }));
+      if (selectedEdgeId === edgeId) {
+        setSelectedEdgeId(null);
+      }
+    },
+    [updateActiveWorkflow, selectedEdgeId]
+  );
+
+  const handleAutoLayout = useCallback(() => {
+    updateActiveWorkflow((wf) => ({
+      ...wf,
+      nodes: autoLayoutNodes(wf.nodes, wf.edges),
+    }));
+  }, [updateActiveWorkflow]);
+
+  const handleStopRun = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setIsRunning(false);
+    setNotice({
+      type: "info",
+      text: "Crew execution stopped.",
+    });
+  }, []);
+
+  const handleRunCrew = useCallback(async () => {
+    if (isRunning) {
+      handleStopRun();
+      return;
+    }
+
+    if (activeWorkflow.nodes.length === 0) {
+      setNotice({
+        type: "error",
+        text: "Add at least one node to the canvas before running.",
+      });
+      return;
+    }
+
+    const { order, hasCycle } = getTopologicalOrder(
+      activeWorkflow.nodes,
+      activeWorkflow.edges
+    );
+
+    if (hasCycle) {
+      setNotice({
+        type: "error",
+        text: "Workflow contains a cycle. Remove circular connections before running.",
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsRunning(true);
+    setNotice(null);
+
+    const initialStates: Record<string, NodeRunState> = {};
+    for (const node of order) {
+      initialStates[node.id] = { status: "queued" };
+    }
+    setRunStates(initialStates);
+    setExecutionLogs([]);
+
+    const outputsByNode = new Map<string, string>();
+    const inputVariables: Record<string, string> = {};
+
+    for (const node of order) {
+      if (node.type === "input") {
+        const key = node.data.variableName || "topic";
+        inputVariables[key] = node.data.inputValue || "";
+      }
+    }
+
+    try {
+      for (const node of order) {
+        if (controller.signal.aborted) break;
+
+        const startedAt = Date.now();
+        const logId = `log-${node.id}-${startedAt}`;
+        const resolvedCfg = resolveNodeProviderConfig(node, activeWorkflow);
+
+        setRunStates((prev) => ({
+          ...prev,
+          [node.id]: {
+            status: "running",
+            provider: resolvedCfg.provider,
+            model: resolvedCfg.model,
+          },
+        }));
+
+        const pendingLog: ExecutionLogEntry = {
+          id: logId,
+          nodeId: node.id,
+          nodeTitle: node.data.title,
+          nodeType: node.type,
+          status: "running",
+          startedAt,
+          provider: resolvedCfg.provider,
+          model: resolvedCfg.model,
+        };
+        setExecutionLogs((prev) => [...prev, pendingLog]);
+
+        if (node.type === "input") {
+          const val = node.data.inputValue || "(Empty input)";
+          outputsByNode.set(node.id, val);
+          const finishedAt = Date.now();
+          const durationMs = finishedAt - startedAt;
+
+          setRunStates((prev) => ({
+            ...prev,
+            [node.id]: {
+              status: "completed",
+              output: val,
+              durationMs,
+            },
+          }));
+          setExecutionLogs((prev) =>
+            prev.map((l) =>
+              l.id === logId
+                ? {
+                    ...l,
+                    status: "completed",
+                    finishedAt,
+                    durationMs,
+                    output: val,
+                  }
+                : l
+            )
+          );
+          continue;
+        }
+
+        // Gather direct upstream outputs from incoming edges
+        const incomingIds = activeWorkflow.edges
+          .filter((e) => e.target === node.id)
+          .map((e) => e.source);
+
+        const upstreamParts: string[] = [];
+        for (const srcId of incomingIds) {
+          const srcNode = activeWorkflow.nodes.find((n) => n.id === srcId);
+          const srcOut = outputsByNode.get(srcId);
+          if (srcNode && srcOut) {
+            upstreamParts.push(`### From ${srcNode.data.title}:\n${srcOut}`);
+          }
+        }
+
+        // If no incoming edges, include workflow input variables
+        if (upstreamParts.length === 0) {
+          for (const [k, v] of Object.entries(inputVariables)) {
+            if (v) upstreamParts.push(`### Input (${k}):\n${v}`);
+          }
+        }
+
+        // Interpolate {{variable}} tokens in taskPrompt if present
+        let resolvedPrompt = node.data.taskPrompt || "";
+        for (const [k, v] of Object.entries(inputVariables)) {
+          resolvedPrompt = resolvedPrompt.replaceAll(`{{${k}}}`, v);
+        }
+
+        const bearerToken =
+          resolvedCfg.provider === "groq"
+            ? providerTokens.groq
+            : resolvedCfg.provider === "litellm"
+              ? providerTokens.litellm
+              : undefined;
+
+        const resp = await fetch("/api/execute-node", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            nodeType: node.type,
+            title: node.data.title,
+            role: node.data.role,
+            goal: node.data.goal,
+            backstory: node.data.backstory,
+            taskPrompt: resolvedPrompt,
+            expectedOutput: node.data.expectedOutput,
+            tools: node.data.tools ?? [],
+            provider: resolvedCfg.provider,
+            model: resolvedCfg.model,
+            params: resolvedCfg.params,
+            bearerToken,
+            branchCriteria: node.data.branchCriteria,
+            crewGoal: activeWorkflow.crewGoal,
+            upstreamContext: upstreamParts.join("\n\n"),
+          }),
+        });
+
+        const payload = (await resp.json()) as {
+          output?: string;
+          provider?: "gemini" | "groq" | "litellm";
+          model?: string;
+          error?: string;
+        };
+
+        const finishedAt = Date.now();
+        const durationMs = finishedAt - startedAt;
+
+        if (!resp.ok || payload.error) {
+          const errorMessage =
+            payload.error || `Node failed with HTTP ${resp.status}`;
+          setRunStates((prev) => ({
+            ...prev,
+            [node.id]: {
+              status: "error",
+              error: errorMessage,
+              durationMs,
+              provider: resolvedCfg.provider,
+              model: resolvedCfg.model,
+            },
+          }));
+          setExecutionLogs((prev) =>
+            prev.map((l) =>
+              l.id === logId
+                ? {
+                    ...l,
+                    status: "error",
+                    finishedAt,
+                    durationMs,
+                    error: errorMessage,
+                  }
+                : l
+            )
+          );
+          setNotice({
+            type: "error",
+            text: `${node.data.title}: ${errorMessage}`,
+          });
+          setIsRunning(false);
+          return;
+        }
+
+        const outputText = payload.output ?? "";
+        outputsByNode.set(node.id, outputText);
+
+        setRunStates((prev) => ({
+          ...prev,
+          [node.id]: {
+            status: "completed",
+            output: outputText,
+            durationMs,
+            provider: payload.provider || resolvedCfg.provider,
+            model: payload.model || resolvedCfg.model,
+          },
+        }));
+        setExecutionLogs((prev) =>
+          prev.map((l) =>
+            l.id === logId
+              ? {
+                  ...l,
+                  status: "completed",
+                  finishedAt,
+                  durationMs,
+                  provider: payload.provider || resolvedCfg.provider,
+                  model: payload.model || resolvedCfg.model,
+                  output: outputText,
+                }
+              : l
+          )
+        );
+      }
+
+      if (!controller.signal.aborted) {
+        setNotice({
+          type: "success",
+          text: `Crew "${activeWorkflow.name}" completed all ${order.length} steps.`,
+        });
+      }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name !== "AbortError") {
+        setNotice({
+          type: "error",
+          text:
+            err instanceof Error ? err.message : "Workflow execution failed.",
+        });
+      }
+    } finally {
+      abortRef.current = null;
+      setIsRunning(false);
+    }
+  }, [activeWorkflow, handleStopRun, isRunning, providerTokens]);
+
+  const handleSelectWorkflow = (id: string) => {
+    setActiveWorkflowId(id);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setRunStates({});
+    setExecutionLogs([]);
+    setView("canvas");
+  };
+
+  const handleCreateBlank = () => {
+    const newWf: Workflow = {
+      id: `crew-${Date.now()}`,
+      name: "Untitled Agent Crew",
+      description: "Custom multi-agent workflow.",
+      process: "sequential",
+      crewGoal: "Collaborate across specialized agents to deliver a clear result.",
+      updatedAt: new Date().toISOString(),
+      nodes: [
+        {
+          id: `node-in-${Date.now()}`,
+          type: "input",
+          position: { x: 96, y: 180 },
+          data: {
+            title: "Crew Input",
+            variableName: "topic",
+            inputValue: "Describe the objective or source brief here.",
+          },
+        },
+      ],
+      edges: [],
+    };
+    setWorkflows((prev) => [newWf, ...prev]);
+    handleSelectWorkflow(newWf.id);
+  };
+
+  const handleDuplicateWorkflow = (wf: Workflow) => {
+    const copy: Workflow = {
+      ...wf,
+      id: `crew-${Date.now()}`,
+      name: `${wf.name} (Copy)`,
+      updatedAt: new Date().toISOString(),
+      nodes: wf.nodes.map((n) => ({ ...n, data: { ...n.data } })),
+      edges: wf.edges.map((e) => ({ ...e })),
+    };
+    setWorkflows((prev) => [copy, ...prev]);
+    handleSelectWorkflow(copy.id);
+  };
+
+  const handleDeleteWorkflow = (id: string) => {
+    setWorkflows((prev) => {
+      const next = prev.filter((w) => w.id !== id);
+      if (id === activeWorkflowId && next.length > 0) {
+        setActiveWorkflowId(next[0].id);
+      }
+      return next;
+    });
+  };
+
+  const handleLoadStarter = (starter: Workflow) => {
+    const clone: Workflow = {
+      ...starter,
+      id: `crew-${Date.now()}`,
+      updatedAt: new Date().toISOString(),
+      nodes: starter.nodes.map((n) => ({ ...n, data: { ...n.data } })),
+      edges: starter.edges.map((e) => ({ ...e })),
+    };
+    setWorkflows((prev) => [clone, ...prev]);
+    handleSelectWorkflow(clone.id);
+  };
+
+  const handleImportWorkflow = (imported: Workflow) => {
+    setWorkflows((prev) => [imported, ...prev]);
+    handleSelectWorkflow(imported.id);
+  };
+
+  const hasAnyRunResults = Object.keys(runStates).length > 0;
+
+  return (
+    <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      {/* Strict 3-Zone Top Bar */}
+      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-6 dark:border-slate-800 dark:bg-slate-900">
+        {/* Zone 1: Single-line Brand Wordmark */}
+        <button
+          type="button"
+          onClick={() => setView("canvas")}
+          className="font-display text-base font-bold tracking-tight whitespace-nowrap shrink-0 text-slate-900 focus-visible:outline-none dark:text-slate-100"
+        >
+          Relay Studio
+        </button>
+
+        {/* Zone 2: Concise Single-Line Navigation Links */}
+        <nav className="flex items-center gap-7 text-sm font-medium">
+          {(
+            [
+              { id: "canvas", label: "Canvas" },
+              { id: "workflows", label: "Workflows" },
+              { id: "execution", label: "Execution" },
+              { id: "export", label: "Export Code" },
+            ] as const
+          ).map((item) => {
+            const active = view === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setView(item.id)}
+                className={`relative py-4 whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none ${
+                  active
+                    ? "text-slate-900 dark:text-slate-100"
+                    : "text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                }`}
+              >
+                {item.label}
+                {active && (
+                  <span className="absolute right-0 bottom-0 left-0 h-0.5 bg-blue-600 dark:bg-blue-500" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Zone 3: Single Primary Action */}
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={handleRunCrew}
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+              isRunning
+                ? "bg-amber-600 text-white hover:bg-amber-700"
+                : "bg-blue-600 text-white hover:bg-blue-700"
+            }`}
+          >
+            {isRunning ? (
+              <>
+                <Square className="h-3.5 w-3.5 fill-current" />
+                Stop Run
+              </>
+            ) : (
+              <>
+                <Play className="h-3.5 w-3.5 fill-current" />
+                Run Crew
+              </>
+            )}
+          </button>
+        </div>
+      </header>
+
+      {/* Non-blocking Feedback Toast */}
+      {notice && (
+        <div className="fixed right-6 bottom-5 z-50 flex max-w-md items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs shadow-lg dark:border-slate-700 dark:bg-slate-900">
+          {notice.type === "error" && (
+            <AlertCircle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" />
+          )}
+          {notice.type === "success" && (
+            <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          )}
+          <span className="flex-1 text-slate-700 dark:text-slate-200">
+            {notice.text}
+          </span>
+          {notice.type === "success" && view !== "execution" && (
+            <button
+              type="button"
+              onClick={() => {
+                setView("execution");
+                setNotice(null);
+              }}
+              className="shrink-0 font-semibold text-blue-600 hover:text-blue-700 dark:text-blue-400"
+            >
+              View Output
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="Dismiss notification"
+            className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Main Viewport */}
+      {view === "canvas" && (
+        <div className="flex flex-1 overflow-hidden">
+          <NodePalette onQuickAdd={handleQuickAdd} />
+          <WorkflowCanvas
+            workflow={activeWorkflow}
+            nodes={activeWorkflow.nodes}
+            edges={activeWorkflow.edges}
+            selectedNodeId={selectedNodeId}
+            selectedEdgeId={selectedEdgeId}
+            runStates={runStates}
+            isDark={isDark}
+            fontSize={fontSize}
+            onFontSizeChange={setFontSize}
+            onToggleTheme={() => setIsDark((d) => !d)}
+            onSelectNode={setSelectedNodeId}
+            onSelectEdge={setSelectedEdgeId}
+            onMoveNode={handleMoveNode}
+            onDropTemplate={handleAddNodeAt}
+            onConnect={handleConnect}
+            onDeleteNode={handleDeleteNode}
+            onDeleteEdge={handleDeleteEdge}
+            onAutoLayout={handleAutoLayout}
+          />
+          <NodeInspector
+            workflow={activeWorkflow}
+            selectedNode={selectedNode}
+            runState={selectedNode ? runStates[selectedNode.id] : undefined}
+            hasAnyRunResults={hasAnyRunResults}
+            providerHealth={providerHealth}
+            providerTokens={providerTokens}
+            dynamicModels={dynamicModels}
+            onTokenChange={(provider, token) =>
+              setProviderTokens((prev) => ({ ...prev, [provider]: token }))
+            }
+            onModelsRefreshed={(provider, models) =>
+              setDynamicModels((prev) => ({ ...prev, [provider]: models }))
+            }
+            onUpdateNode={handleUpdateNode}
+            onDeleteNode={handleDeleteNode}
+            onDeselect={() => setSelectedNodeId(null)}
+            onUpdateWorkflow={(patch) =>
+              updateActiveWorkflow((wf) => ({ ...wf, ...patch }))
+            }
+            onClearRunResults={() => {
+              setRunStates({});
+              setExecutionLogs([]);
+            }}
+          />
+        </div>
+      )}
+
+      {view === "workflows" && (
+        <TemplatesView
+          workflows={workflows}
+          activeWorkflowId={activeWorkflow.id}
+          fontSize={fontSize}
+          onFontSizeChange={setFontSize}
+          onSelectWorkflow={handleSelectWorkflow}
+          onCreateBlank={handleCreateBlank}
+          onDuplicateWorkflow={handleDuplicateWorkflow}
+          onDeleteWorkflow={handleDeleteWorkflow}
+          onImportWorkflow={handleImportWorkflow}
+          onLoadStarter={handleLoadStarter}
+        />
+      )}
+
+      {view === "execution" && (
+        <ExecutionPanel
+          logs={executionLogs}
+          isRunning={isRunning}
+          fontSize={fontSize}
+          onFontSizeChange={setFontSize}
+          onRunCrew={handleRunCrew}
+          onSelectNode={(nodeId) => {
+            setSelectedNodeId(nodeId);
+            setView("canvas");
+          }}
+        />
+      )}
+
+      {view === "export" && (
+        <CodeExportView
+          workflow={activeWorkflow}
+          fontSize={fontSize}
+          onFontSizeChange={setFontSize}
+        />
+      )}
+    </div>
+  );
+}

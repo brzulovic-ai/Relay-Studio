@@ -1,0 +1,6 @@
+{
+  "name": "Relay Studio",
+  "description": "Visual multi-agent workflow studio with drag-and-drop agent nodes, task orchestration, and live execution.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
