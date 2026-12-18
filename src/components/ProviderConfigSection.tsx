@@ -117,8 +117,26 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
     setIsRefreshing(true);
     setRefreshMessage(null);
 
+    const applyLoadedModels = (loaded: ProviderModelOption[]) => {
+      if (loaded.length === 0) {
+        setRefreshMessage({
+          type: "error",
+          text: "No models returned by endpoint.",
+        });
+        return;
+      }
+      onModelsRefreshed?.(value.provider as "groq" | "litellm", loaded);
+      if (!loaded.some((m) => m.id === value.model)) {
+        onChange({ ...value, model: loaded[0].id });
+      }
+      setRefreshMessage({
+        type: "success",
+        text: `Loaded ${loaded.length} ${loaded.length === 1 ? "model" : "models"}`,
+      });
+    };
+
     try {
-      const resp = await fetch(apiUrl("/api/models"), {
+      let resp = await fetch(apiUrl("/api/models"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -127,6 +145,103 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
           litellmBaseUrl: params.litellmBaseUrl,
         }),
       });
+
+      // Fallback to GET /api/models if an intermediary proxy blocks POST
+      if (resp.status === 405) {
+        const qs = new URLSearchParams({ provider: value.provider });
+        if (params.litellmBaseUrl?.trim()) {
+          qs.set("litellmBaseUrl", params.litellmBaseUrl.trim());
+        }
+        const headers: Record<string, string> = {};
+        if (currentBearerToken.trim()) {
+          headers.Authorization = `Bearer ${currentBearerToken.trim()}`;
+        }
+        resp = await fetch(`${apiUrl("/api/models")}?${qs.toString()}`, {
+          method: "GET",
+          headers,
+        });
+      }
+
+      const contentType = resp.headers.get("content-type") || "";
+      const isJson = contentType.includes("application/json");
+
+      // If static hosting intercepted /api/models (405 or HTML fallback), try direct endpoint if credentials exist
+      if (resp.status === 405 || !isJson) {
+        if (value.provider === "groq" && currentBearerToken.trim()) {
+          const directResp = await fetch(
+            "https://api.groq.com/openai/v1/models",
+            {
+              headers: {
+                Authorization: `Bearer ${currentBearerToken.trim()}`,
+              },
+            }
+          );
+          const directData = (await directResp.json().catch(() => ({}))) as {
+            data?: Array<{ id?: string; owned_by?: string }>;
+            error?: { message?: string };
+          };
+          if (!directResp.ok) {
+            throw new Error(
+              directData?.error?.message ||
+                `Groq direct request failed with HTTP ${directResp.status}`
+            );
+          }
+          const models = (directData.data ?? [])
+            .filter((m) => typeof m.id === "string" && m.id.trim().length > 0)
+            .map((m) => ({
+              id: m.id as string,
+              label: m.id as string,
+              summary: m.owned_by ? `Owned by ${m.owned_by}` : "Groq model",
+            }))
+            .sort((a, b) => a.id.localeCompare(b.id));
+          applyLoadedModels(models);
+          return;
+        }
+
+        const directLiteUrl =
+          params.litellmBaseUrl?.trim() ||
+          providerHealth?.litellmDefaultUrl ||
+          "";
+        if (value.provider === "litellm" && directLiteUrl) {
+          const base = directLiteUrl.replace(/\/+$/, "");
+          const endpoint = base.endsWith("/v1")
+            ? `${base}/models`
+            : `${base}/v1/models`;
+          const headers: Record<string, string> = {};
+          if (currentBearerToken.trim()) {
+            headers.Authorization = `Bearer ${currentBearerToken.trim()}`;
+          }
+          const directResp = await fetch(endpoint, { headers });
+          const directData = (await directResp.json().catch(() => ({}))) as {
+            data?: Array<{ id?: string; owned_by?: string }>;
+            error?: { message?: string };
+          };
+          if (!directResp.ok) {
+            throw new Error(
+              directData?.error?.message ||
+                `LiteLLM direct request failed with HTTP ${directResp.status}`
+            );
+          }
+          const models = (directData.data ?? [])
+            .filter((m) => typeof m.id === "string" && m.id.trim().length > 0)
+            .map((m) => ({
+              id: m.id as string,
+              label: m.id as string,
+              summary: m.owned_by
+                ? `Routed via ${m.owned_by}`
+                : "LiteLLM gateway model",
+            }))
+            .sort((a, b) => a.id.localeCompare(b.id));
+          applyLoadedModels(models);
+          return;
+        }
+
+        setRefreshMessage({
+          type: "error",
+          text: `Model proxy returned HTTP ${resp.status}. Ensure the Node server (server.ts) is running or enter a Bearer key.`,
+        });
+        return;
+      }
 
       const data = (await resp.json()) as {
         models?: ProviderModelOption[];
@@ -141,23 +256,7 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
         return;
       }
 
-      const loaded = data.models ?? [];
-      if (loaded.length === 0) {
-        setRefreshMessage({
-          type: "error",
-          text: "No models returned by endpoint.",
-        });
-        return;
-      }
-
-      onModelsRefreshed?.(value.provider, loaded);
-      if (!loaded.some((m) => m.id === value.model)) {
-        onChange({ ...value, model: loaded[0].id });
-      }
-      setRefreshMessage({
-        type: "success",
-        text: `Loaded ${loaded.length} ${loaded.length === 1 ? "model" : "models"}`,
-      });
+      applyLoadedModels(data.models ?? []);
     } catch (err: unknown) {
       setRefreshMessage({
         type: "error",

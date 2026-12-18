@@ -244,7 +244,7 @@ async function createServer() {
     });
   });
 
-  apiRouter.post("/models", async (req: Request, res: Response) => {
+  const handleModelsRequest = async (req: Request, res: Response) => {
     try {
       const body = (req.body ?? {}) as {
         provider?: string;
@@ -252,9 +252,26 @@ async function createServer() {
         litellmBaseUrl?: string;
       };
 
-      const provider = body.provider;
+      const provider =
+        body.provider ||
+        (typeof req.query.provider === "string" ? req.query.provider : undefined);
+
+      const authHeader = req.headers.authorization;
+      const headerToken =
+        typeof authHeader === "string" && /^Bearer\s+/i.test(authHeader)
+          ? authHeader.replace(/^Bearer\s+/i, "").trim()
+          : "";
+
       const clientToken =
-        typeof body.bearerToken === "string" ? body.bearerToken.trim() : "";
+        (typeof body.bearerToken === "string" ? body.bearerToken.trim() : "") ||
+        headerToken;
+
+      const rawLitellmUrlParam =
+        (typeof body.litellmBaseUrl === "string" &&
+          body.litellmBaseUrl.trim()) ||
+        (typeof req.query.litellmBaseUrl === "string" &&
+          req.query.litellmBaseUrl.trim()) ||
+        "";
 
       if (provider === "groq") {
         const apiKey = clientToken || process.env.GROQ_API_KEY;
@@ -298,8 +315,7 @@ async function createServer() {
 
       if (provider === "litellm") {
         const rawBaseUrl =
-          (typeof body.litellmBaseUrl === "string" &&
-            body.litellmBaseUrl.trim()) ||
+          rawLitellmUrlParam ||
           process.env.LITELLM_BASE_URL ||
           "http://localhost:4000";
 
@@ -363,7 +379,10 @@ async function createServer() {
         err instanceof Error ? err.message : "Failed to refresh models.";
       res.status(502).json({ error: message });
     }
-  });
+  };
+
+  apiRouter.post("/models", handleModelsRequest);
+  apiRouter.get("/models", handleModelsRequest);
 
   apiRouter.post("/execute-node", async (req: Request, res: Response) => {
     try {
@@ -516,6 +535,10 @@ async function createServer() {
         error: message,
       });
     }
+  });
+
+  apiRouter.use((_req: Request, res: Response) => {
+    res.status(404).json({ error: "API endpoint not found." });
   });
 
   const apiMountPaths = Array.from(
