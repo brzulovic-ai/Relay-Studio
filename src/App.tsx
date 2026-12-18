@@ -21,6 +21,7 @@ import {
   resolveNodeProviderConfig,
   wouldCreateCycle,
 } from "./utils/workflowEngine";
+import { apiUrl } from "./utils/api";
 import type {
   ProviderHealth,
   ProviderTokens,
@@ -32,6 +33,7 @@ const STORAGE_KEY_WORKFLOWS = "relay_studio_workflows_v1";
 const STORAGE_KEY_ACTIVE_ID = "relay_studio_active_id_v1";
 const STORAGE_KEY_THEME = "relay_studio_theme_v1";
 const STORAGE_KEY_FONT_SIZE = "relay_studio_font_size_v1";
+const STORAGE_KEY_GITHUB_URL = "relay_studio_github_url_v1";
 
 function loadInitialWorkflows(): Workflow[] {
   try {
@@ -66,6 +68,13 @@ export default function App() {
     if (Number.isFinite(raw) && raw >= 13 && raw <= 19) return raw;
     return 16;
   });
+  const [githubUrl, setGithubUrl] = useState<string>(() => {
+    return (
+      localStorage.getItem(STORAGE_KEY_GITHUB_URL) ??
+      import.meta.env.VITE_GITHUB_URL ??
+      ""
+    );
+  });
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -97,13 +106,29 @@ export default function App() {
   }, [fontSize]);
 
   useEffect(() => {
-    fetch("/api/health")
+    localStorage.setItem(STORAGE_KEY_GITHUB_URL, githubUrl);
+  }, [githubUrl]);
+
+  useEffect(() => {
+    fetch(apiUrl("/api/health"))
       .then((r) => r.json())
-      .then((data: { providers?: ProviderHealth }) => {
-        if (data?.providers) {
-          setProviderHealth(data.providers);
+      .then(
+        (data: {
+          providers?: ProviderHealth;
+          litellmDefaultUrl?: string;
+          githubUrl?: string;
+        }) => {
+          if (data?.providers) {
+            setProviderHealth({
+              ...data.providers,
+              litellmDefaultUrl: data.litellmDefaultUrl,
+            });
+          }
+          if (data?.githubUrl) {
+            setGithubUrl((prev) => prev || data.githubUrl || "");
+          }
         }
-      })
+      )
       .catch(() => {
         // Ignore transient health check errors
       });
@@ -435,7 +460,7 @@ export default function App() {
               ? providerTokens.litellm
               : undefined;
 
-        const resp = await fetch("/api/execute-node", {
+        const resp = await fetch(apiUrl("/api/execute-node"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
@@ -747,6 +772,7 @@ export default function App() {
             runStates={runStates}
             isDark={isDark}
             fontSize={fontSize}
+            githubUrl={githubUrl}
             onFontSizeChange={setFontSize}
             onToggleTheme={() => setIsDark((d) => !d)}
             onSelectNode={setSelectedNodeId}
@@ -819,6 +845,8 @@ export default function App() {
         <CodeExportView
           workflow={activeWorkflow}
           fontSize={fontSize}
+          githubUrl={githubUrl}
+          onGithubUrlChange={setGithubUrl}
           onFontSizeChange={setFontSize}
         />
       )}

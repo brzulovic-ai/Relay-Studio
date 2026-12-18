@@ -3,10 +3,13 @@ import { Check, Copy, Download } from "lucide-react";
 import type { Workflow } from "../types/workflow";
 import { generateCrewCode } from "../utils/workflowEngine";
 import { FontSizeControl } from "./FontSizeControl";
+import { ForkMeGithub } from "./ForkMeGithub";
 
 interface CodeExportViewProps {
   workflow: Workflow;
   fontSize: number;
+  githubUrl?: string;
+  onGithubUrlChange?: (url: string) => void;
   onFontSizeChange: (nextSize: number) => void;
 }
 
@@ -15,6 +18,8 @@ type ExportTab = "crew.py" | "agents.yaml" | "tasks.yaml" | "workflow.json";
 export const CodeExportView: React.FC<CodeExportViewProps> = ({
   workflow,
   fontSize,
+  githubUrl = "",
+  onGithubUrlChange,
   onFontSizeChange,
 }) => {
   const [activeTab, setActiveTab] = useState<ExportTab>("crew.py");
@@ -126,6 +131,26 @@ export const CodeExportView: React.FC<CodeExportViewProps> = ({
           <pre className="max-h-[540px] overflow-auto p-6 font-mono text-xs leading-relaxed text-slate-800 dark:text-slate-200">
             <code>{codeContent}</code>
           </pre>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="min-w-0 flex-1">
+            <label
+              htmlFor="github-repo-url"
+              className="mb-1 block text-xs font-medium text-slate-700 dark:text-slate-300"
+            >
+              GitHub Repository URL (used by Fork me on GitHub)
+            </label>
+            <input
+              id="github-repo-url"
+              type="url"
+              value={githubUrl}
+              onChange={(e) => onGithubUrlChange?.(e.target.value)}
+              placeholder="https://github.com/your-org/relay-studio"
+              className="w-full max-w-md rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            />
+          </div>
+          <ForkMeGithub repoUrl={githubUrl} />
         </div>
       </div>
     </div>

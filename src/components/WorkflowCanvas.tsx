@@ -18,6 +18,7 @@ import type {
 } from "../types/workflow";
 import { resolveNodeProviderConfig } from "../utils/workflowEngine";
 import { FontSizeControl } from "./FontSizeControl";
+import { ForkMeGithub } from "./ForkMeGithub";
 import { NODE_WIDTH, NodeCard } from "./NodeCard";
 
 interface WorkflowCanvasProps {
@@ -29,6 +30,7 @@ interface WorkflowCanvasProps {
   runStates: Record<string, NodeRunState>;
   isDark: boolean;
   fontSize: number;
+  githubUrl?: string;
   onFontSizeChange: (nextSize: number) => void;
   onToggleTheme: () => void;
   onSelectNode: (nodeId: string | null) => void;
@@ -69,6 +71,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   runStates,
   isDark,
   fontSize,
+  githubUrl,
   onFontSizeChange,
   onToggleTheme,
   onSelectNode,
@@ -610,6 +613,14 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
             />
           );
         })}
+      </div>
+
+      {/* Top-Right Fork Me on GitHub */}
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="absolute top-3 right-4 z-30"
+      >
+        <ForkMeGithub repoUrl={githubUrl} />
       </div>
 
       {/* Bottom-Left Canvas Controls */}

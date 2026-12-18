@@ -42,6 +42,9 @@ make docker-up
 
 # Or start Relay Studio alongside a local LiteLLM proxy on :4000
 make compose-litellm
+
+# Deploy under a subpath (e.g. /relay-studio)
+BASE_PATH=/relay-studio make docker-up
 ```
 
 Stop containers anytime with:

@@ -29,7 +29,7 @@ export const DEFAULT_PROVIDER_CONFIG: ProviderConfig = {
     temperature: 0.4,
     maxTokens: 2048,
     topP: 0.95,
-    litellmBaseUrl: "http://localhost:4000",
+    litellmBaseUrl: "",
   },
 };
 

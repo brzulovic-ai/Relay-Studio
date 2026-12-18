@@ -217,22 +217,34 @@ async function createServer() {
   const app = express();
   app.use(express.json({ limit: "2mb" }));
 
-  app.get("/api/health", (_req: Request, res: Response) => {
+  const rawBase = process.env.BASE_PATH || process.env.VITE_BASE_PATH || "/";
+  const basePath =
+    rawBase === "/" ? "" : `/${rawBase.replace(/^\/+|\/+$/g, "")}`;
+
+  const apiRouter = express.Router();
+
+  apiRouter.get("/health", (_req: Request, res: Response) => {
     res.json({
       ok: true,
       hasApiKey: Boolean(process.env.GEMINI_API_KEY),
       providers: {
         gemini: Boolean(process.env.GEMINI_API_KEY),
         groq: Boolean(process.env.GROQ_API_KEY),
-        litellm: Boolean(
-          process.env.LITELLM_BASE_URL || process.env.LITELLM_API_KEY
-        ),
+        litellm: Boolean(process.env.LITELLM_API_KEY),
+      },
+      envKeys: {
+        GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY),
+        API_KEY: Boolean(process.env.API_KEY),
+        GROQ_API_KEY: Boolean(process.env.GROQ_API_KEY),
+        LITELLM_API_KEY: Boolean(process.env.LITELLM_API_KEY),
+        LITELLM_BASE_URL: Boolean(process.env.LITELLM_BASE_URL),
       },
       litellmDefaultUrl: process.env.LITELLM_BASE_URL || "http://localhost:4000",
+      githubUrl: process.env.GITHUB_URL || process.env.VITE_GITHUB_URL || "",
     });
   });
 
-  app.post("/api/models", async (req: Request, res: Response) => {
+  apiRouter.post("/models", async (req: Request, res: Response) => {
     try {
       const body = (req.body ?? {}) as {
         provider?: string;
@@ -353,7 +365,7 @@ async function createServer() {
     }
   });
 
-  app.post("/api/execute-node", async (req: Request, res: Response) => {
+  apiRouter.post("/execute-node", async (req: Request, res: Response) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
       const provider =
@@ -506,6 +518,13 @@ async function createServer() {
     }
   });
 
+  const apiMountPaths = Array.from(
+    new Set(["/api", "/relay-studio/api", ...(basePath ? [`${basePath}/api`] : [])])
+  );
+  for (const mountPath of apiMountPaths) {
+    app.use(mountPath, apiRouter);
+  }
+
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
@@ -515,6 +534,10 @@ async function createServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, "dist");
+    if (basePath) {
+      app.use(basePath, express.static(distPath));
+    }
+    app.use("/relay-studio", express.static(distPath));
     app.use(express.static(distPath));
     app.get("*", (_req: Request, res: Response) => {
       res.sendFile(path.join(distPath, "index.html"));

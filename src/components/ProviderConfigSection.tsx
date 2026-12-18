@@ -17,11 +17,13 @@ import type {
   ProviderParams,
   ThinkingLevel,
 } from "../types/workflow";
+import { apiUrl } from "../utils/api";
 
 export interface ProviderHealth {
   gemini: boolean;
   groq: boolean;
   litellm: boolean;
+  litellmDefaultUrl?: string;
 }
 
 export interface ProviderTokens {
@@ -116,7 +118,7 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
     setRefreshMessage(null);
 
     try {
-      const resp = await fetch("/api/models", {
+      const resp = await fetch(apiUrl("/api/models"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -172,7 +174,8 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
       ? providerHealth?.gemini ?? true
       : value.provider === "groq"
         ? Boolean(currentBearerToken.trim()) || (providerHealth?.groq ?? false)
-        : true;
+        : Boolean(currentBearerToken.trim()) ||
+          (providerHealth?.litellm ?? false);
 
   return (
     <div className="space-y-3.5">
@@ -212,7 +215,11 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
             <>
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="text-amber-700 dark:text-amber-400">
-                Enter a Bearer API key below or set GROQ_API_KEY on server.
+                {value.provider === "groq"
+                  ? "GROQ_API_KEY not set on server; enter a Bearer key below."
+                  : value.provider === "litellm"
+                    ? "LITELLM_API_KEY not set on server; enter a Bearer key if proxy requires auth."
+                    : "GEMINI_API_KEY not set in server environment."}
               </span>
             </>
           )}
@@ -404,11 +411,13 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
                 <input
                   id={`${idPrefix}-litellm-url`}
                   type="url"
-                  value={params.litellmBaseUrl ?? "http://localhost:4000"}
+                  value={params.litellmBaseUrl ?? ""}
                   onChange={(e) =>
                     updateParams({ litellmBaseUrl: e.target.value })
                   }
-                  placeholder="http://localhost:4000"
+                  placeholder={
+                    providerHealth?.litellmDefaultUrl || "http://localhost:4000"
+                  }
                   className="w-full rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
