@@ -165,8 +165,12 @@ async function executeOpenAICompatible({
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
-  if (apiKey) {
-    headers.Authorization = `Bearer ${apiKey}`;
+  const cleanKey = (apiKey ?? "")
+    .trim()
+    .replace(/^Bearer\s+/i, "")
+    .trim();
+  if (cleanKey) {
+    headers.Authorization = `Bearer ${cleanKey}`;
   }
 
   const payload: Record<string, unknown> = {
@@ -262,9 +266,13 @@ async function createServer() {
           ? authHeader.replace(/^Bearer\s+/i, "").trim()
           : "";
 
-      const clientToken =
-        (typeof body.bearerToken === "string" ? body.bearerToken.trim() : "") ||
-        headerToken;
+      const clientToken = (
+        (typeof body.bearerToken === "string" ? body.bearerToken : "") ||
+        headerToken
+      )
+        .trim()
+        .replace(/^Bearer\s+/i, "")
+        .trim();
 
       const rawLitellmUrlParam =
         (typeof body.litellmBaseUrl === "string" &&
@@ -392,7 +400,9 @@ async function createServer() {
           ? body.provider
           : "gemini";
       const bearerToken =
-        typeof body.bearerToken === "string" ? body.bearerToken.trim() : "";
+        typeof body.bearerToken === "string"
+          ? body.bearerToken.trim().replace(/^Bearer\s+/i, "").trim()
+          : "";
       const params = (body.params ?? {}) as {
         thinkingLevel?: string;
         temperature?: number;

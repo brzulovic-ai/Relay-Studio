@@ -89,9 +89,9 @@ export default function App() {
   const [executionLogs, setExecutionLogs] = useState<ExecutionLogEntry[]>([]);
   const [isRunning, setIsRunning] = useState(false);
   const [providerHealth, setProviderHealth] = useState<ProviderHealth>({
-    gemini: true,
+    gemini: false,
     groq: false,
-    litellm: true,
+    litellm: false,
   });
   const [providerTokens, setProviderTokens] = useState<ProviderTokens>({
     groq: "",
@@ -118,26 +118,48 @@ export default function App() {
 
   useEffect(() => {
     fetch(apiUrl("/api/health"))
-      .then((r) => r.json())
-      .then(
-        (data: {
+      .then(async (r) => {
+        const contentType = r.headers.get("content-type") || "";
+        if (!r.ok || !contentType.includes("application/json")) {
+          setProviderHealth({
+            gemini: false,
+            groq: false,
+            litellm: false,
+            apiProxyAvailable: false,
+          });
+          return;
+        }
+        const data = (await r.json()) as {
+          ok?: boolean;
           providers?: ProviderHealth;
           litellmDefaultUrl?: string;
           githubUrl?: string;
-        }) => {
-          if (data?.providers) {
-            setProviderHealth({
-              ...data.providers,
-              litellmDefaultUrl: data.litellmDefaultUrl,
-            });
-          }
-          if (data?.githubUrl) {
-            setGithubUrl((prev) => prev || data.githubUrl || "");
-          }
+        };
+        if (data?.providers) {
+          setProviderHealth({
+            ...data.providers,
+            litellmDefaultUrl: data.litellmDefaultUrl,
+            apiProxyAvailable: Boolean(data.ok),
+          });
+        } else {
+          setProviderHealth({
+            gemini: false,
+            groq: false,
+            litellm: false,
+            apiProxyAvailable: false,
+          });
         }
-      )
+        if (data?.githubUrl) {
+          setGithubUrl((prev) => prev || data.githubUrl || "");
+        }
+      })
       .catch(() => {
-        // Ignore transient health check errors
+        setProviderHealth({
+          gemini: false,
+          groq: false,
+          litellm: false,
+          apiProxyAvailable: false,
+        });
       });
   }, []);
 
@@ -481,31 +503,21 @@ export default function App() {
           upstreamContext: upstreamParts.join("\n\n"),
         };
 
-        const resp = await fetch(apiUrl("/api/execute-node"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({
-            ...promptInput,
-            provider: resolvedCfg.provider,
-            model: resolvedCfg.model,
-            params: resolvedCfg.params,
-            bearerToken,
-          }),
-        });
-
-        const contentType = resp.headers.get("content-type") || "";
-        const isJson = contentType.includes("application/json");
-
-        let ok = resp.ok;
+        let ok = false;
+        let httpStatus = 0;
         let payload: {
           output?: string;
           provider?: "gemini" | "groq" | "litellm";
           model?: string;
           error?: string;
-        };
+        } = {};
 
-        if (resp.status === 405 || !isJson) {
+        const shouldTryDirectFirst =
+          providerHealth.apiProxyAvailable === false &&
+          (resolvedCfg.provider === "groq" ||
+            resolvedCfg.provider === "litellm");
+
+        if (shouldTryDirectFirst) {
           const directResult = await executeOpenAICompatibleDirect({
             provider: resolvedCfg.provider,
             model: resolvedCfg.model,
@@ -514,7 +526,7 @@ export default function App() {
             litellmDefaultUrl: providerHealth.litellmDefaultUrl,
             promptInput,
             signal: controller.signal,
-            proxyStatus: resp.status,
+            proxyStatus: 405,
           });
           ok = directResult.ok;
           payload = {
@@ -524,12 +536,54 @@ export default function App() {
             error: directResult.error,
           };
         } else {
-          payload = (await resp.json().catch(() => ({}))) as {
-            output?: string;
-            provider?: "gemini" | "groq" | "litellm";
-            model?: string;
-            error?: string;
-          };
+          const resp = await fetch(apiUrl("/api/execute-node"), {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            signal: controller.signal,
+            body: JSON.stringify({
+              ...promptInput,
+              provider: resolvedCfg.provider,
+              model: resolvedCfg.model,
+              params: resolvedCfg.params,
+              bearerToken,
+            }),
+          });
+          httpStatus = resp.status;
+          ok = resp.ok;
+
+          const contentType = resp.headers.get("content-type") || "";
+          const isJson = contentType.includes("application/json");
+
+          if (resp.status === 405 || !isJson) {
+            setProviderHealth((prev) => ({
+              ...prev,
+              apiProxyAvailable: false,
+            }));
+            const directResult = await executeOpenAICompatibleDirect({
+              provider: resolvedCfg.provider,
+              model: resolvedCfg.model,
+              params: resolvedCfg.params,
+              bearerToken,
+              litellmDefaultUrl: providerHealth.litellmDefaultUrl,
+              promptInput,
+              signal: controller.signal,
+              proxyStatus: resp.status,
+            });
+            ok = directResult.ok;
+            payload = {
+              output: directResult.output,
+              provider: directResult.provider,
+              model: directResult.model,
+              error: directResult.error,
+            };
+          } else {
+            payload = (await resp.json().catch(() => ({}))) as {
+              output?: string;
+              provider?: "gemini" | "groq" | "litellm";
+              model?: string;
+              error?: string;
+            };
+          }
         }
 
         const finishedAt = Date.now();
@@ -537,7 +591,7 @@ export default function App() {
 
         if (!ok || payload.error) {
           const errorMessage =
-            payload.error || `Node failed with HTTP ${resp.status}`;
+            payload.error || `Node failed with HTTP ${httpStatus}`;
           setRunStates((prev) => ({
             ...prev,
             [node.id]: {
@@ -617,7 +671,7 @@ export default function App() {
       abortRef.current = null;
       setIsRunning(false);
     }
-  }, [activeWorkflow, handleStopRun, isRunning, providerHealth.litellmDefaultUrl, providerTokens]);
+  }, [activeWorkflow, handleStopRun, isRunning, providerHealth.apiProxyAvailable, providerHealth.litellmDefaultUrl, providerTokens]);
 
   const handleSelectWorkflow = (id: string) => {
     setActiveWorkflowId(id);

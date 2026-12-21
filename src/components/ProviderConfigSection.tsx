@@ -24,6 +24,7 @@ export interface ProviderHealth {
   groq: boolean;
   litellm: boolean;
   litellmDefaultUrl?: string;
+  apiProxyAvailable?: boolean;
 }
 
 export interface ProviderTokens {
@@ -135,44 +136,19 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
       });
     };
 
+    const cleanToken = currentBearerToken
+      .trim()
+      .replace(/^Bearer\s+/i, "")
+      .trim();
+
     try {
-      let resp = await fetch(apiUrl("/api/v1/models"), {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          provider: value.provider,
-          bearerToken: currentBearerToken,
-          litellmBaseUrl: params.litellmBaseUrl,
-        }),
-      });
-
-      // Fallback to GET /api/v1/models if an intermediary proxy blocks POST
-      if (resp.status === 405) {
-        const qs = new URLSearchParams({ provider: value.provider });
-        if (params.litellmBaseUrl?.trim()) {
-          qs.set("litellmBaseUrl", params.litellmBaseUrl.trim());
-        }
-        const headers: Record<string, string> = {};
-        if (currentBearerToken.trim()) {
-          headers.Authorization = `Bearer ${currentBearerToken.trim()}`;
-        }
-        resp = await fetch(`${apiUrl("/api/v1/models")}?${qs.toString()}`, {
-          method: "GET",
-          headers,
-        });
-      }
-
-      const contentType = resp.headers.get("content-type") || "";
-      const isJson = contentType.includes("application/json");
-
-      // If static hosting intercepted /api/v1/models (405 or HTML fallback), try direct endpoint if credentials exist
-      if (resp.status === 405 || !isJson) {
-        if (value.provider === "groq" && currentBearerToken.trim()) {
+      const fetchDirectModels = async (fallbackStatus?: number) => {
+        if (value.provider === "groq" && cleanToken) {
           const directResp = await fetch(
             "https://api.groq.com/openai/v1/models",
             {
               headers: {
-                Authorization: `Bearer ${currentBearerToken.trim()}`,
+                Authorization: `Bearer ${cleanToken}`,
               },
             }
           );
@@ -182,8 +158,10 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
           };
           if (!directResp.ok) {
             throw new Error(
-              directData?.error?.message ||
-                `Groq direct request failed with HTTP ${directResp.status}`
+              directResp.status === 401
+                ? "Groq rejected the Bearer API key (HTTP 401). Verify the key above."
+                : directData?.error?.message ||
+                    `Groq direct request failed with HTTP ${directResp.status}`
             );
           }
           const models = (directData.data ?? [])
@@ -208,8 +186,8 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
             ? `${base}/models`
             : `${base}/v1/models`;
           const headers: Record<string, string> = {};
-          if (currentBearerToken.trim()) {
-            headers.Authorization = `Bearer ${currentBearerToken.trim()}`;
+          if (cleanToken) {
+            headers.Authorization = `Bearer ${cleanToken}`;
           }
           const directResp = await fetch(endpoint, { headers });
           const directData = (await directResp.json().catch(() => ({}))) as {
@@ -218,8 +196,12 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
           };
           if (!directResp.ok) {
             throw new Error(
-              directData?.error?.message ||
-                `LiteLLM direct request failed with HTTP ${directResp.status}`
+              directResp.status === 401
+                ? cleanToken
+                  ? "LiteLLM rejected the Bearer API key (HTTP 401). Verify the key above."
+                  : "LiteLLM requires authentication (HTTP 401). Enter your LiteLLM Bearer API key above."
+                : directData?.error?.message ||
+                    `LiteLLM direct request failed with HTTP ${directResp.status}`
             );
           }
           const models = (directData.data ?? [])
@@ -238,8 +220,51 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
 
         setRefreshMessage({
           type: "error",
-          text: `Model proxy returned HTTP ${resp.status}. Ensure the Node server (server.ts) is running or enter a Bearer key.`,
+          text:
+            fallbackStatus !== undefined
+              ? `Model proxy returned HTTP ${fallbackStatus}. Enter a Bearer key${value.provider === "litellm" ? " and LiteLLM Base URL" : ""} or ensure server.ts is proxied.`
+              : `Enter a Bearer key${value.provider === "litellm" ? " and LiteLLM Base URL" : ""} to refresh models directly.`,
         });
+      };
+
+      // Skip proxy call entirely if static hosting was already detected
+      if (providerHealth?.apiProxyAvailable === false) {
+        await fetchDirectModels();
+        return;
+      }
+
+      let resp = await fetch(apiUrl("/api/v1/models"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: value.provider,
+          bearerToken: cleanToken,
+          litellmBaseUrl: params.litellmBaseUrl,
+        }),
+      });
+
+      // Fallback to GET /api/v1/models if an intermediary proxy blocks POST
+      if (resp.status === 405) {
+        const qs = new URLSearchParams({ provider: value.provider });
+        if (params.litellmBaseUrl?.trim()) {
+          qs.set("litellmBaseUrl", params.litellmBaseUrl.trim());
+        }
+        const headers: Record<string, string> = {};
+        if (cleanToken) {
+          headers.Authorization = `Bearer ${cleanToken}`;
+        }
+        resp = await fetch(`${apiUrl("/api/v1/models")}?${qs.toString()}`, {
+          method: "GET",
+          headers,
+        });
+      }
+
+      const contentType = resp.headers.get("content-type") || "";
+      const isJson = contentType.includes("application/json");
+
+      // If static hosting intercepted /api/v1/models (405 or HTML fallback), try direct endpoint if credentials exist
+      if (resp.status === 405 || !isJson) {
+        await fetchDirectModels(resp.status);
         return;
       }
 
@@ -314,11 +339,17 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
             <>
               <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
               <span className="text-amber-700 dark:text-amber-400">
-                {value.provider === "groq"
-                  ? "GROQ_API_KEY not set on server; enter a Bearer key below."
-                  : value.provider === "litellm"
-                    ? "LITELLM_API_KEY not set on server; enter a Bearer key if proxy requires auth."
-                    : "GEMINI_API_KEY not set in server environment."}
+                {providerHealth?.apiProxyAvailable === false
+                  ? value.provider === "gemini"
+                    ? "Static hosting detected: Gemini requires server.ts proxied at /api/*."
+                    : value.provider === "groq"
+                      ? "Static mode: enter a Groq Bearer API key below to run directly."
+                      : "Static mode: enter your LiteLLM Bearer API key below if proxy requires auth."
+                  : value.provider === "groq"
+                    ? "GROQ_API_KEY not set on server; enter a Bearer key below."
+                    : value.provider === "litellm"
+                      ? "LITELLM_API_KEY not set on server; enter a Bearer key if proxy requires auth."
+                      : "GEMINI_API_KEY not set in server environment."}
               </span>
             </>
           )}

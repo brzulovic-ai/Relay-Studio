@@ -154,7 +154,10 @@ export async function executeOpenAICompatibleDirect({
   signal: AbortSignal;
   proxyStatus: number;
 }): Promise<DirectExecutionResult> {
-  const token = bearerToken?.trim() || "";
+  const token = (bearerToken ?? "")
+    .trim()
+    .replace(/^Bearer\s+/i, "")
+    .trim();
 
   let endpoint = "";
   let providerLabel = "";
@@ -249,6 +252,15 @@ export async function executeOpenAICompatibleDirect({
   };
 
   if (!directResp.ok) {
+    if (directResp.status === 401) {
+      return {
+        handled: true,
+        ok: false,
+        error: token
+          ? `${providerLabel} rejected the Bearer API key (HTTP 401). Verify the key in Provider Config.`
+          : `${providerLabel} requires authentication (HTTP 401). Enter your ${providerLabel} Bearer API key in Provider Config (static hosting cannot read server env keys).`,
+      };
+    }
     return {
       handled: true,
       ok: false,
