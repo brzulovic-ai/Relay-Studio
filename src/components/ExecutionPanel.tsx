@@ -1,11 +1,14 @@
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Loader2,
   Play,
+  RotateCcw,
 } from "lucide-react";
 import type { ExecutionLogEntry } from "../types/workflow";
 import { FontSizeControl } from "./FontSizeControl";
@@ -16,6 +19,7 @@ interface ExecutionPanelProps {
   fontSize: number;
   onFontSizeChange: (nextSize: number) => void;
   onRunCrew: () => void;
+  onRetryNode?: (nodeId: string) => void;
   onSelectNode: (nodeId: string) => void;
 }
 
@@ -25,15 +29,58 @@ export const ExecutionPanel: React.FC<ExecutionPanelProps> = ({
   fontSize,
   onFontSizeChange,
   onRunCrew,
+  onRetryNode,
   onSelectNode,
 }) => {
   const [selectedLogId, setSelectedLogId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const activeLog =
-    logs.find((l) => l.id === selectedLogId) ??
-    logs[logs.length - 1] ??
-    null;
+  const activeIndex = (() => {
+    if (logs.length === 0) return -1;
+    const found = logs.findIndex((l) => l.id === selectedLogId);
+    return found >= 0 ? found : logs.length - 1;
+  })();
+
+  const activeLog = activeIndex >= 0 ? logs[activeIndex] : null;
+
+  const stepLog = useCallback(
+    (direction: "prev" | "next") => {
+      if (logs.length === 0) return;
+      const idx = logs.findIndex((l) => l.id === selectedLogId);
+      const current = idx >= 0 ? idx : logs.length - 1;
+      const nextIdx =
+        direction === "next"
+          ? (current + 1) % logs.length
+          : (current - 1 + logs.length) % logs.length;
+      setSelectedLogId(logs[nextIdx].id);
+    },
+    [logs, selectedLogId]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.key === "j" || e.key === "J") {
+        e.preventDefault();
+        stepLog("next");
+      } else if (e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        stepLog("prev");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [stepLog]);
 
   const handleCopy = async (id: string, content: string) => {
     try {
@@ -176,16 +223,52 @@ export const ExecutionPanel: React.FC<ExecutionPanelProps> = ({
                     : ""}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {logs.length > 1 && (
+                  <div className="flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-0.5 dark:border-slate-700 dark:bg-slate-800/60">
+                    <button
+                      type="button"
+                      onClick={() => stepLog("prev")}
+                      title="Previous output (k)"
+                      aria-label="Previous output"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-900"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="min-w-[2.75rem] text-center font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {activeIndex + 1} / {logs.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => stepLog("next")}
+                      title="Next output (j)"
+                      aria-label="Next output"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded text-slate-600 hover:bg-white hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-900"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
                 <FontSizeControl
                   fontSize={fontSize}
                   onChange={onFontSizeChange}
                 />
                 <div className="mx-1 h-4 w-px bg-slate-200 dark:bg-slate-800" />
+                {onRetryNode && (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => onRetryNode(activeLog.nodeId)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 disabled:opacity-40 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onSelectNode(activeLog.nodeId)}
-                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                 >
                   Inspect on Canvas
                 </button>
@@ -195,7 +278,7 @@ export const ExecutionPanel: React.FC<ExecutionPanelProps> = ({
                     onClick={() =>
                       handleCopy(activeLog.id, activeLog.output || "")
                     }
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                   >
                     {copiedId === activeLog.id ? (
                       <>

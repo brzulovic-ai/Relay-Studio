@@ -8,6 +8,7 @@ import {
   GitBranch,
   Loader2,
   PlaySquare,
+  RotateCcw,
   Trash2,
 } from "lucide-react";
 import type { NodeRunState, NodeType, WorkflowNode } from "../types/workflow";
@@ -23,6 +24,8 @@ interface NodeCardProps {
   onStartConnect: (e: React.PointerEvent, nodeId: string) => void;
   onCompleteConnect: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
+  onRetry?: (nodeId: string) => void;
+  isRunning?: boolean;
   onSizeChange: (nodeId: string, size: { width: number; height: number }) => void;
 }
 
@@ -80,6 +83,8 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   onStartConnect,
   onCompleteConnect,
   onDelete,
+  onRetry,
+  isRunning = false,
   onSizeChange,
 }) => {
   const cardRef = useRef<HTMLDivElement>(null);
@@ -261,11 +266,34 @@ export const NodeCard: React.FC<NodeCardProps> = ({
               </span>
             )}
 
-            {typeof runState?.durationMs === "number" && (
-              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                {(runState.durationMs / 1000).toFixed(1)}s
-              </span>
-            )}
+            <div className="flex items-center gap-2">
+              {typeof runState?.durationMs === "number" && (
+                <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                  {(runState.durationMs / 1000).toFixed(1)}s
+                </span>
+              )}
+              {onRetry && (status === "error" || status === "completed") && (
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  aria-label={`Retry ${node.data.title}`}
+                  title="Retry node"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRetry(node.id);
+                  }}
+                  className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                    status === "error"
+                      ? "bg-red-50 text-red-700 hover:bg-red-100 dark:bg-red-950/50 dark:text-red-300 dark:hover:bg-red-900/50"
+                      : "text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+                  }`}
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Retry
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>

@@ -2,8 +2,12 @@ import React, { useState } from "react";
 import {
   AlertCircle,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Copy,
+  Loader2,
   PanelRightClose,
+  RotateCcw,
   Trash2,
   X,
 } from "lucide-react";
@@ -47,6 +51,16 @@ interface NodeInspectorProps {
   onHidePanel?: () => void;
   onUpdateWorkflow: (patch: Partial<Workflow>) => void;
   onClearRunResults: () => void;
+  onRetryNode?: (nodeId: string) => void;
+  isRunning?: boolean;
+  activeTab?: "config" | "output";
+  onTabChange?: (tab: "config" | "output") => void;
+  outputNav?: {
+    current: number;
+    total: number;
+    onPrev: () => void;
+    onNext: () => void;
+  };
 }
 
 export const NodeInspector: React.FC<NodeInspectorProps> = ({
@@ -65,8 +79,18 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   onHidePanel,
   onUpdateWorkflow,
   onClearRunResults,
+  onRetryNode,
+  isRunning = false,
+  activeTab,
+  onTabChange,
+  outputNav,
 }) => {
-  const [tab, setTab] = useState<"config" | "output">("config");
+  const [internalTab, setInternalTab] = useState<"config" | "output">("config");
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: "config" | "output") => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const [copied, setCopied] = useState(false);
 
   const crewProviderConfig: ProviderConfig =
@@ -335,9 +359,63 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
       <div className="flex-1 overflow-y-auto p-5">
         {tab === "output" ? (
           <div className="space-y-3">
+            {/* Prev / Next Output Navigation (k / j) + Retry */}
+            {(outputNav || onRetryNode) && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-1.5 dark:border-slate-800 dark:bg-slate-950/60">
+                {outputNav && outputNav.total > 0 ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={outputNav.onPrev}
+                      disabled={outputNav.total <= 1}
+                      title="Previous node output (k)"
+                      aria-label="Previous node output"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="min-w-[3.25rem] text-center font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {outputNav.current > 0 ? outputNav.current : "–"} / {outputNav.total}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={outputNav.onNext}
+                      disabled={outputNav.total <= 1}
+                      title="Next node output (j)"
+                      aria-label="Next node output"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded border border-slate-200 bg-white text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="ml-1 hidden font-mono text-[10px] text-slate-400 sm:inline">
+                      k / j
+                    </span>
+                  </div>
+                ) : (
+                  <div />
+                )}
+
+                {onRetryNode && (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => onRetryNode(selectedNode.id)}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium whitespace-nowrap text-slate-700 transition-colors hover:bg-slate-100 disabled:opacity-40 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                  >
+                    {runState?.status === "running" ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <RotateCcw className="h-3 w-3" />
+                    )}
+                    {runState?.status === "idle" || !runState ? "Run Node" : "Retry"}
+                  </button>
+                )}
+              </div>
+            )}
+
             {!runState || runState.status === "idle" ? (
               <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-                No execution output yet. Click Run Crew in the top bar to execute this workflow.
+                No execution output yet. Click Run Crew in the top bar or Run Node above to execute this step.
               </div>
             ) : runState.status === "error" ? (
               <div className="rounded-lg border border-red-200 bg-red-50 p-4 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">
@@ -346,6 +424,17 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   Execution Error
                 </div>
                 <p className="mt-1.5 leading-relaxed">{runState.error}</p>
+                {onRetryNode && (
+                  <button
+                    type="button"
+                    disabled={isRunning}
+                    onClick={() => onRetryNode(selectedNode.id)}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-red-700 disabled:opacity-50"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Retry Node
+                  </button>
+                )}
               </div>
             ) : (
               <div>

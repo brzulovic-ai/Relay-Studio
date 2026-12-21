@@ -51,6 +51,8 @@ interface WorkflowCanvasProps {
   onConnect: (sourceId: string, targetId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onDeleteEdge: (edgeId: string) => void;
+  onRetryNode?: (nodeId: string) => void;
+  isRunning?: boolean;
   onAutoLayout: () => void;
 }
 
@@ -93,6 +95,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   onConnect,
   onDeleteNode,
   onDeleteEdge,
+  onRetryNode,
+  isRunning = false,
   onAutoLayout,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -621,6 +625,8 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
               onStartConnect={handleStartConnect}
               onCompleteConnect={handleCompleteConnect}
               onDelete={onDeleteNode}
+              onRetry={onRetryNode}
+              isRunning={isRunning}
               onSizeChange={handleSizeChange}
             />
           );

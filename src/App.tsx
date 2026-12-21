@@ -85,6 +85,7 @@ export default function App() {
   const [showInspector, setShowInspector] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1200 : true
   );
+  const [inspectorTab, setInspectorTab] = useState<"config" | "output">("config");
   const [runStates, setRunStates] = useState<Record<string, NodeRunState>>({});
   const [executionLogs, setExecutionLogs] = useState<ExecutionLogEntry[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -347,6 +348,270 @@ export default function App() {
     });
   }, []);
 
+  const executeSingleNode = useCallback(
+    async ({
+      node,
+      workflow,
+      outputsByNode,
+      inputVariables,
+      controller,
+    }: {
+      node: WorkflowNode;
+      workflow: Workflow;
+      outputsByNode: Map<string, string>;
+      inputVariables: Record<string, string>;
+      controller: AbortController;
+    }): Promise<{ ok: boolean; output?: string; error?: string }> => {
+      const startedAt = Date.now();
+      const logId = `log-${node.id}-${startedAt}`;
+      const resolvedCfg = resolveNodeProviderConfig(node, workflow);
+
+      setRunStates((prev) => ({
+        ...prev,
+        [node.id]: {
+          status: "running",
+          provider: resolvedCfg.provider,
+          model: resolvedCfg.model,
+        },
+      }));
+
+      const pendingLog: ExecutionLogEntry = {
+        id: logId,
+        nodeId: node.id,
+        nodeTitle: node.data.title,
+        nodeType: node.type,
+        status: "running",
+        startedAt,
+        provider: resolvedCfg.provider,
+        model: resolvedCfg.model,
+      };
+      setExecutionLogs((prev) => [...prev, pendingLog]);
+
+      if (node.type === "input") {
+        const val = node.data.inputValue || "(Empty input)";
+        outputsByNode.set(node.id, val);
+        const finishedAt = Date.now();
+        const durationMs = finishedAt - startedAt;
+
+        setRunStates((prev) => ({
+          ...prev,
+          [node.id]: {
+            status: "completed",
+            output: val,
+            durationMs,
+          },
+        }));
+        setExecutionLogs((prev) =>
+          prev.map((l) =>
+            l.id === logId
+              ? {
+                  ...l,
+                  status: "completed",
+                  finishedAt,
+                  durationMs,
+                  output: val,
+                }
+              : l
+          )
+        );
+        return { ok: true, output: val };
+      }
+
+      // Gather direct upstream outputs from incoming edges
+      const incomingIds = workflow.edges
+        .filter((e) => e.target === node.id)
+        .map((e) => e.source);
+
+      const upstreamParts: string[] = [];
+      for (const srcId of incomingIds) {
+        const srcNode = workflow.nodes.find((n) => n.id === srcId);
+        const srcOut = outputsByNode.get(srcId);
+        if (srcNode && srcOut) {
+          upstreamParts.push(`### From ${srcNode.data.title}:\n${srcOut}`);
+        }
+      }
+
+      // If no incoming edges, include workflow input variables
+      if (upstreamParts.length === 0) {
+        for (const [k, v] of Object.entries(inputVariables)) {
+          if (v) upstreamParts.push(`### Input (${k}):\n${v}`);
+        }
+      }
+
+      // Interpolate {{variable}} tokens in taskPrompt if present
+      let resolvedPrompt = node.data.taskPrompt || "";
+      for (const [k, v] of Object.entries(inputVariables)) {
+        resolvedPrompt = resolvedPrompt.replaceAll(`{{${k}}}`, v);
+      }
+
+      const bearerToken =
+        resolvedCfg.provider === "groq"
+          ? providerTokens.groq
+          : resolvedCfg.provider === "litellm"
+            ? providerTokens.litellm
+            : undefined;
+
+      const promptInput = {
+        nodeType: node.type,
+        title: node.data.title,
+        role: node.data.role,
+        goal: node.data.goal,
+        backstory: node.data.backstory,
+        taskPrompt: resolvedPrompt,
+        expectedOutput: node.data.expectedOutput,
+        tools: node.data.tools ?? [],
+        branchCriteria: node.data.branchCriteria,
+        crewGoal: workflow.crewGoal,
+        upstreamContext: upstreamParts.join("\n\n"),
+      };
+
+      let ok = false;
+      let httpStatus = 0;
+      let payload: {
+        output?: string;
+        provider?: "gemini" | "groq" | "litellm";
+        model?: string;
+        error?: string;
+      } = {};
+
+      const shouldTryDirectFirst =
+        providerHealth.apiProxyAvailable === false &&
+        (resolvedCfg.provider === "groq" || resolvedCfg.provider === "litellm");
+
+      if (shouldTryDirectFirst) {
+        const directResult = await executeOpenAICompatibleDirect({
+          provider: resolvedCfg.provider,
+          model: resolvedCfg.model,
+          params: resolvedCfg.params,
+          bearerToken,
+          litellmDefaultUrl: providerHealth.litellmDefaultUrl,
+          promptInput,
+          signal: controller.signal,
+          proxyStatus: 405,
+        });
+        ok = directResult.ok;
+        payload = {
+          output: directResult.output,
+          provider: directResult.provider,
+          model: directResult.model,
+          error: directResult.error,
+        };
+      } else {
+        const resp = await fetch(apiUrl("/api/execute-node"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            ...promptInput,
+            provider: resolvedCfg.provider,
+            model: resolvedCfg.model,
+            params: resolvedCfg.params,
+            bearerToken,
+          }),
+        });
+        httpStatus = resp.status;
+        ok = resp.ok;
+
+        const contentType = resp.headers.get("content-type") || "";
+        const isJson = contentType.includes("application/json");
+
+        if (resp.status === 405 || !isJson) {
+          setProviderHealth((prev) => ({
+            ...prev,
+            apiProxyAvailable: false,
+          }));
+          const directResult = await executeOpenAICompatibleDirect({
+            provider: resolvedCfg.provider,
+            model: resolvedCfg.model,
+            params: resolvedCfg.params,
+            bearerToken,
+            litellmDefaultUrl: providerHealth.litellmDefaultUrl,
+            promptInput,
+            signal: controller.signal,
+            proxyStatus: resp.status,
+          });
+          ok = directResult.ok;
+          payload = {
+            output: directResult.output,
+            provider: directResult.provider,
+            model: directResult.model,
+            error: directResult.error,
+          };
+        } else {
+          payload = (await resp.json().catch(() => ({}))) as {
+            output?: string;
+            provider?: "gemini" | "groq" | "litellm";
+            model?: string;
+            error?: string;
+          };
+        }
+      }
+
+      const finishedAt = Date.now();
+      const durationMs = finishedAt - startedAt;
+
+      if (!ok || payload.error) {
+        const errorMessage =
+          payload.error || `Node failed with HTTP ${httpStatus}`;
+        setRunStates((prev) => ({
+          ...prev,
+          [node.id]: {
+            status: "error",
+            error: errorMessage,
+            durationMs,
+            provider: resolvedCfg.provider,
+            model: resolvedCfg.model,
+          },
+        }));
+        setExecutionLogs((prev) =>
+          prev.map((l) =>
+            l.id === logId
+              ? {
+                  ...l,
+                  status: "error",
+                  finishedAt,
+                  durationMs,
+                  error: errorMessage,
+                }
+              : l
+          )
+        );
+        return { ok: false, error: errorMessage };
+      }
+
+      const outputText = payload.output ?? "";
+      outputsByNode.set(node.id, outputText);
+
+      setRunStates((prev) => ({
+        ...prev,
+        [node.id]: {
+          status: "completed",
+          output: outputText,
+          durationMs,
+          provider: payload.provider || resolvedCfg.provider,
+          model: payload.model || resolvedCfg.model,
+        },
+      }));
+      setExecutionLogs((prev) =>
+        prev.map((l) =>
+          l.id === logId
+            ? {
+                ...l,
+                status: "completed",
+                finishedAt,
+                durationMs,
+                provider: payload.provider || resolvedCfg.provider,
+                model: payload.model || resolvedCfg.model,
+                output: outputText,
+              }
+            : l
+        )
+      );
+      return { ok: true, output: outputText };
+    },
+    [providerHealth.apiProxyAvailable, providerHealth.litellmDefaultUrl, providerTokens]
+  );
+
   const handleRunCrew = useCallback(async () => {
     if (isRunning) {
       handleStopRun();
@@ -399,258 +664,21 @@ export default function App() {
     try {
       for (const node of order) {
         if (controller.signal.aborted) break;
-
-        const startedAt = Date.now();
-        const logId = `log-${node.id}-${startedAt}`;
-        const resolvedCfg = resolveNodeProviderConfig(node, activeWorkflow);
-
-        setRunStates((prev) => ({
-          ...prev,
-          [node.id]: {
-            status: "running",
-            provider: resolvedCfg.provider,
-            model: resolvedCfg.model,
-          },
-        }));
-
-        const pendingLog: ExecutionLogEntry = {
-          id: logId,
-          nodeId: node.id,
-          nodeTitle: node.data.title,
-          nodeType: node.type,
-          status: "running",
-          startedAt,
-          provider: resolvedCfg.provider,
-          model: resolvedCfg.model,
-        };
-        setExecutionLogs((prev) => [...prev, pendingLog]);
-
-        if (node.type === "input") {
-          const val = node.data.inputValue || "(Empty input)";
-          outputsByNode.set(node.id, val);
-          const finishedAt = Date.now();
-          const durationMs = finishedAt - startedAt;
-
-          setRunStates((prev) => ({
-            ...prev,
-            [node.id]: {
-              status: "completed",
-              output: val,
-              durationMs,
-            },
-          }));
-          setExecutionLogs((prev) =>
-            prev.map((l) =>
-              l.id === logId
-                ? {
-                    ...l,
-                    status: "completed",
-                    finishedAt,
-                    durationMs,
-                    output: val,
-                  }
-                : l
-            )
-          );
-          continue;
-        }
-
-        // Gather direct upstream outputs from incoming edges
-        const incomingIds = activeWorkflow.edges
-          .filter((e) => e.target === node.id)
-          .map((e) => e.source);
-
-        const upstreamParts: string[] = [];
-        for (const srcId of incomingIds) {
-          const srcNode = activeWorkflow.nodes.find((n) => n.id === srcId);
-          const srcOut = outputsByNode.get(srcId);
-          if (srcNode && srcOut) {
-            upstreamParts.push(`### From ${srcNode.data.title}:\n${srcOut}`);
-          }
-        }
-
-        // If no incoming edges, include workflow input variables
-        if (upstreamParts.length === 0) {
-          for (const [k, v] of Object.entries(inputVariables)) {
-            if (v) upstreamParts.push(`### Input (${k}):\n${v}`);
-          }
-        }
-
-        // Interpolate {{variable}} tokens in taskPrompt if present
-        let resolvedPrompt = node.data.taskPrompt || "";
-        for (const [k, v] of Object.entries(inputVariables)) {
-          resolvedPrompt = resolvedPrompt.replaceAll(`{{${k}}}`, v);
-        }
-
-        const bearerToken =
-          resolvedCfg.provider === "groq"
-            ? providerTokens.groq
-            : resolvedCfg.provider === "litellm"
-              ? providerTokens.litellm
-              : undefined;
-
-        const promptInput = {
-          nodeType: node.type,
-          title: node.data.title,
-          role: node.data.role,
-          goal: node.data.goal,
-          backstory: node.data.backstory,
-          taskPrompt: resolvedPrompt,
-          expectedOutput: node.data.expectedOutput,
-          tools: node.data.tools ?? [],
-          branchCriteria: node.data.branchCriteria,
-          crewGoal: activeWorkflow.crewGoal,
-          upstreamContext: upstreamParts.join("\n\n"),
-        };
-
-        let ok = false;
-        let httpStatus = 0;
-        let payload: {
-          output?: string;
-          provider?: "gemini" | "groq" | "litellm";
-          model?: string;
-          error?: string;
-        } = {};
-
-        const shouldTryDirectFirst =
-          providerHealth.apiProxyAvailable === false &&
-          (resolvedCfg.provider === "groq" ||
-            resolvedCfg.provider === "litellm");
-
-        if (shouldTryDirectFirst) {
-          const directResult = await executeOpenAICompatibleDirect({
-            provider: resolvedCfg.provider,
-            model: resolvedCfg.model,
-            params: resolvedCfg.params,
-            bearerToken,
-            litellmDefaultUrl: providerHealth.litellmDefaultUrl,
-            promptInput,
-            signal: controller.signal,
-            proxyStatus: 405,
-          });
-          ok = directResult.ok;
-          payload = {
-            output: directResult.output,
-            provider: directResult.provider,
-            model: directResult.model,
-            error: directResult.error,
-          };
-        } else {
-          const resp = await fetch(apiUrl("/api/execute-node"), {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            signal: controller.signal,
-            body: JSON.stringify({
-              ...promptInput,
-              provider: resolvedCfg.provider,
-              model: resolvedCfg.model,
-              params: resolvedCfg.params,
-              bearerToken,
-            }),
-          });
-          httpStatus = resp.status;
-          ok = resp.ok;
-
-          const contentType = resp.headers.get("content-type") || "";
-          const isJson = contentType.includes("application/json");
-
-          if (resp.status === 405 || !isJson) {
-            setProviderHealth((prev) => ({
-              ...prev,
-              apiProxyAvailable: false,
-            }));
-            const directResult = await executeOpenAICompatibleDirect({
-              provider: resolvedCfg.provider,
-              model: resolvedCfg.model,
-              params: resolvedCfg.params,
-              bearerToken,
-              litellmDefaultUrl: providerHealth.litellmDefaultUrl,
-              promptInput,
-              signal: controller.signal,
-              proxyStatus: resp.status,
-            });
-            ok = directResult.ok;
-            payload = {
-              output: directResult.output,
-              provider: directResult.provider,
-              model: directResult.model,
-              error: directResult.error,
-            };
-          } else {
-            payload = (await resp.json().catch(() => ({}))) as {
-              output?: string;
-              provider?: "gemini" | "groq" | "litellm";
-              model?: string;
-              error?: string;
-            };
-          }
-        }
-
-        const finishedAt = Date.now();
-        const durationMs = finishedAt - startedAt;
-
-        if (!ok || payload.error) {
-          const errorMessage =
-            payload.error || `Node failed with HTTP ${httpStatus}`;
-          setRunStates((prev) => ({
-            ...prev,
-            [node.id]: {
-              status: "error",
-              error: errorMessage,
-              durationMs,
-              provider: resolvedCfg.provider,
-              model: resolvedCfg.model,
-            },
-          }));
-          setExecutionLogs((prev) =>
-            prev.map((l) =>
-              l.id === logId
-                ? {
-                    ...l,
-                    status: "error",
-                    finishedAt,
-                    durationMs,
-                    error: errorMessage,
-                  }
-                : l
-            )
-          );
+        const result = await executeSingleNode({
+          node,
+          workflow: activeWorkflow,
+          outputsByNode,
+          inputVariables,
+          controller,
+        });
+        if (!result.ok) {
           setNotice({
             type: "error",
-            text: `${node.data.title}: ${errorMessage}`,
+            text: `${node.data.title}: ${result.error || "Execution failed."}`,
           });
           setIsRunning(false);
           return;
         }
-
-        const outputText = payload.output ?? "";
-        outputsByNode.set(node.id, outputText);
-
-        setRunStates((prev) => ({
-          ...prev,
-          [node.id]: {
-            status: "completed",
-            output: outputText,
-            durationMs,
-            provider: payload.provider || resolvedCfg.provider,
-            model: payload.model || resolvedCfg.model,
-          },
-        }));
-        setExecutionLogs((prev) =>
-          prev.map((l) =>
-            l.id === logId
-              ? {
-                  ...l,
-                  status: "completed",
-                  finishedAt,
-                  durationMs,
-                  provider: payload.provider || resolvedCfg.provider,
-                  model: payload.model || resolvedCfg.model,
-                  output: outputText,
-                }
-              : l
-          )
-        );
       }
 
       if (!controller.signal.aborted) {
@@ -671,7 +699,138 @@ export default function App() {
       abortRef.current = null;
       setIsRunning(false);
     }
-  }, [activeWorkflow, handleStopRun, isRunning, providerHealth.apiProxyAvailable, providerHealth.litellmDefaultUrl, providerTokens]);
+  }, [activeWorkflow, executeSingleNode, handleStopRun, isRunning]);
+
+  const handleRetryNode = useCallback(
+    async (nodeId: string) => {
+      if (isRunning) return;
+      const node = activeWorkflow.nodes.find((n) => n.id === nodeId);
+      if (!node) return;
+
+      const controller = new AbortController();
+      abortRef.current = controller;
+      setIsRunning(true);
+      setNotice(null);
+
+      const outputsByNode = new Map<string, string>();
+      for (const [id, st] of Object.entries(runStates)) {
+        if (id !== nodeId && st.output) {
+          outputsByNode.set(id, st.output);
+        }
+      }
+
+      const inputVariables: Record<string, string> = {};
+      for (const n of activeWorkflow.nodes) {
+        if (n.type === "input") {
+          const key = n.data.variableName || "topic";
+          inputVariables[key] = n.data.inputValue || "";
+          if (!outputsByNode.has(n.id) && n.data.inputValue) {
+            outputsByNode.set(n.id, n.data.inputValue);
+          }
+        }
+      }
+
+      try {
+        const result = await executeSingleNode({
+          node,
+          workflow: activeWorkflow,
+          outputsByNode,
+          inputVariables,
+          controller,
+        });
+        if (!controller.signal.aborted) {
+          setNotice(
+            result.ok
+              ? { type: "success", text: `Retried "${node.data.title}".` }
+              : {
+                  type: "error",
+                  text: `${node.data.title}: ${result.error || "Retry failed."}`,
+                }
+          );
+        }
+      } catch (err: unknown) {
+        if ((err as { name?: string })?.name !== "AbortError") {
+          setNotice({
+            type: "error",
+            text: err instanceof Error ? err.message : "Node retry failed.",
+          });
+        }
+      } finally {
+        abortRef.current = null;
+        setIsRunning(false);
+      }
+    },
+    [activeWorkflow, executeSingleNode, isRunning, runStates]
+  );
+
+  const orderedNodes = useMemo(() => {
+    const { order, hasCycle } = getTopologicalOrder(
+      activeWorkflow.nodes,
+      activeWorkflow.edges
+    );
+    return hasCycle ? activeWorkflow.nodes : order;
+  }, [activeWorkflow.edges, activeWorkflow.nodes]);
+
+  const outputNavigableNodes = useMemo(() => {
+    const withResults = orderedNodes.filter((n) => {
+      const st = runStates[n.id]?.status;
+      return st === "completed" || st === "error" || st === "running";
+    });
+    return withResults.length > 0 ? withResults : orderedNodes;
+  }, [orderedNodes, runStates]);
+
+  const currentOutputNavIndex = useMemo(() => {
+    if (!selectedNodeId) return -1;
+    return outputNavigableNodes.findIndex((n) => n.id === selectedNodeId);
+  }, [outputNavigableNodes, selectedNodeId]);
+
+  const handleNavigateNodeOutput = useCallback(
+    (direction: "prev" | "next") => {
+      const list = outputNavigableNodes;
+      if (list.length === 0) return;
+      const idx = list.findIndex((n) => n.id === selectedNodeId);
+      const nextIdx =
+        idx === -1
+          ? direction === "next"
+            ? 0
+            : list.length - 1
+          : direction === "next"
+            ? (idx + 1) % list.length
+            : (idx - 1 + list.length) % list.length;
+      const target = list[nextIdx];
+      setSelectedNodeId(target.id);
+      setSelectedEdgeId(null);
+      setShowInspector(true);
+      setInspectorTab("output");
+    },
+    [outputNavigableNodes, selectedNodeId]
+  );
+
+  useEffect(() => {
+    if (view !== "canvas") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (
+        tag === "input" ||
+        tag === "textarea" ||
+        tag === "select" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if (e.key === "j" || e.key === "J") {
+        e.preventDefault();
+        handleNavigateNodeOutput("next");
+      } else if (e.key === "k" || e.key === "K") {
+        e.preventDefault();
+        handleNavigateNodeOutput("prev");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleNavigateNodeOutput, view]);
 
   const handleSelectWorkflow = (id: string) => {
     setActiveWorkflowId(id);
@@ -903,6 +1062,8 @@ export default function App() {
             onConnect={handleConnect}
             onDeleteNode={handleDeleteNode}
             onDeleteEdge={handleDeleteEdge}
+            onRetryNode={handleRetryNode}
+            isRunning={isRunning}
             onAutoLayout={handleAutoLayout}
           />
 
@@ -933,6 +1094,16 @@ export default function App() {
                   setRunStates({});
                   setExecutionLogs([]);
                 }}
+                onRetryNode={handleRetryNode}
+                isRunning={isRunning}
+                activeTab={inspectorTab}
+                onTabChange={setInspectorTab}
+                outputNav={{
+                  current: currentOutputNavIndex >= 0 ? currentOutputNavIndex + 1 : 0,
+                  total: outputNavigableNodes.length,
+                  onPrev: () => handleNavigateNodeOutput("prev"),
+                  onNext: () => handleNavigateNodeOutput("next"),
+                }}
               />
             </div>
           )}
@@ -961,8 +1132,11 @@ export default function App() {
           fontSize={fontSize}
           onFontSizeChange={setFontSize}
           onRunCrew={handleRunCrew}
+          onRetryNode={handleRetryNode}
           onSelectNode={(nodeId) => {
             setSelectedNodeId(nodeId);
+            setShowInspector(true);
+            setInspectorTab("output");
             setView("canvas");
           }}
         />
