@@ -5,6 +5,10 @@ import {
   Maximize2,
   Minus,
   Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Plus,
   Sun,
   Trash2,
@@ -31,6 +35,10 @@ interface WorkflowCanvasProps {
   isDark: boolean;
   fontSize: number;
   githubUrl?: string;
+  showPalette?: boolean;
+  showInspector?: boolean;
+  onTogglePalette?: () => void;
+  onToggleInspector?: () => void;
   onFontSizeChange: (nextSize: number) => void;
   onToggleTheme: () => void;
   onSelectNode: (nodeId: string | null) => void;
@@ -72,6 +80,10 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   isDark,
   fontSize,
   githubUrl,
+  showPalette = true,
+  showInspector = true,
+  onTogglePalette,
+  onToggleInspector,
   onFontSizeChange,
   onToggleTheme,
   onSelectNode,
@@ -615,10 +627,76 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
         })}
       </div>
 
+      {/* Top-Left Panel Visibility Toggles */}
+      {(onTogglePalette || onToggleInspector) && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-3 z-30 flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 shadow-xs sm:left-4 dark:border-slate-800 dark:bg-slate-900"
+        >
+          {onTogglePalette && (
+            <button
+              type="button"
+              onClick={onTogglePalette}
+              aria-pressed={showPalette}
+              aria-label={showPalette ? "Hide Node Library" : "Show Node Library"}
+              title={showPalette ? "Hide Node Library" : "Show Node Library"}
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                showPalette
+                  ? "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              }`}
+            >
+              {showPalette ? (
+                <PanelLeftClose className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <PanelLeftOpen className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">Node Library</span>
+              <span className="sm:hidden">Nodes</span>
+            </button>
+          )}
+          {onTogglePalette && onToggleInspector && (
+            <div className="h-4 w-px bg-slate-200 dark:bg-slate-800" />
+          )}
+          {onToggleInspector && (
+            <button
+              type="button"
+              onClick={onToggleInspector}
+              aria-pressed={showInspector}
+              aria-label={
+                showInspector
+                  ? "Hide Crew Configuration"
+                  : "Show Crew Configuration"
+              }
+              title={
+                showInspector
+                  ? "Hide Crew Configuration"
+                  : "Show Crew Configuration"
+              }
+              className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                showInspector
+                  ? "bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                  : "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              }`}
+            >
+              {showInspector ? (
+                <PanelRightClose className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <PanelRightOpen className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">
+                {selectedNodeId ? "Inspector" : "Crew Config"}
+              </span>
+              <span className="sm:hidden">Config</span>
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Top-Right Fork Me on GitHub */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute top-3 right-4 z-30"
+        className="absolute top-3 right-3 z-30 hidden sm:block sm:right-4"
       >
         <ForkMeGithub repoUrl={githubUrl} />
       </div>
@@ -626,7 +704,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
       {/* Bottom-Left Canvas Controls */}
       <div
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-4 left-4 z-30 flex items-center gap-1 rounded-lg border border-slate-200 bg-white p-1 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+        className="absolute bottom-3 left-3 z-30 flex max-w-[calc(100%-1.5rem)] items-center gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-white p-1 shadow-xs sm:bottom-4 sm:left-4 sm:max-w-[calc(100%-2rem)] dark:border-slate-800 dark:bg-slate-900"
       >
         <button
           type="button"

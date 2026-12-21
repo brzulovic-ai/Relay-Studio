@@ -78,6 +78,12 @@ export default function App() {
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
+  const [showPalette, setShowPalette] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true
+  );
+  const [showInspector, setShowInspector] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1200 : true
+  );
   const [runStates, setRunStates] = useState<Record<string, NodeRunState>>({});
   const [executionLogs, setExecutionLogs] = useState<ExecutionLogEntry[]>([]);
   const [isRunning, setIsRunning] = useState(false);
@@ -657,18 +663,18 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       {/* Strict 3-Zone Top Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-8 border-b border-slate-200 bg-white px-6 dark:border-slate-800 dark:bg-slate-900">
+      <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-slate-200 bg-white px-3 sm:gap-8 sm:px-6 dark:border-slate-800 dark:bg-slate-900">
         {/* Zone 1: Single-line Brand Wordmark */}
         <button
           type="button"
           onClick={() => setView("canvas")}
-          className="font-display text-base font-bold tracking-tight whitespace-nowrap shrink-0 text-slate-900 focus-visible:outline-none dark:text-slate-100"
+          className="font-display text-sm font-bold tracking-tight whitespace-nowrap shrink-0 text-slate-900 focus-visible:outline-none sm:text-base dark:text-slate-100"
         >
           Relay Studio
         </button>
 
         {/* Zone 2: Concise Single-Line Navigation Links */}
-        <nav className="flex items-center gap-7 text-sm font-medium">
+        <nav className="flex min-w-0 items-center gap-4 overflow-x-auto text-xs font-medium sm:gap-7 sm:text-sm">
           {(
             [
               { id: "canvas", label: "Canvas" },
@@ -761,8 +767,29 @@ export default function App() {
 
       {/* Main Viewport */}
       {view === "canvas" && (
-        <div className="flex flex-1 overflow-hidden">
-          <NodePalette onQuickAdd={handleQuickAdd} />
+        <div className="relative flex flex-1 overflow-hidden">
+          {/* Mobile / Small-Viewport Drawer Backdrop */}
+          {(showPalette || showInspector) && (
+            <button
+              type="button"
+              aria-label="Close open side panel"
+              onClick={() => {
+                setShowPalette(false);
+                setShowInspector(false);
+              }}
+              className="fixed inset-0 top-14 z-30 bg-slate-950/25 backdrop-blur-[1px] lg:hidden"
+            />
+          )}
+
+          {showPalette && (
+            <div className="absolute inset-y-0 left-0 z-40 h-full shadow-xl lg:static lg:z-auto lg:shadow-none">
+              <NodePalette
+                onQuickAdd={handleQuickAdd}
+                onClose={() => setShowPalette(false)}
+              />
+            </div>
+          )}
+
           <WorkflowCanvas
             workflow={activeWorkflow}
             nodes={activeWorkflow.nodes}
@@ -773,6 +800,10 @@ export default function App() {
             isDark={isDark}
             fontSize={fontSize}
             githubUrl={githubUrl}
+            showPalette={showPalette}
+            showInspector={showInspector}
+            onTogglePalette={() => setShowPalette((v) => !v)}
+            onToggleInspector={() => setShowInspector((v) => !v)}
             onFontSizeChange={setFontSize}
             onToggleTheme={() => setIsDark((d) => !d)}
             onSelectNode={setSelectedNodeId}
@@ -784,31 +815,37 @@ export default function App() {
             onDeleteEdge={handleDeleteEdge}
             onAutoLayout={handleAutoLayout}
           />
-          <NodeInspector
-            workflow={activeWorkflow}
-            selectedNode={selectedNode}
-            runState={selectedNode ? runStates[selectedNode.id] : undefined}
-            hasAnyRunResults={hasAnyRunResults}
-            providerHealth={providerHealth}
-            providerTokens={providerTokens}
-            dynamicModels={dynamicModels}
-            onTokenChange={(provider, token) =>
-              setProviderTokens((prev) => ({ ...prev, [provider]: token }))
-            }
-            onModelsRefreshed={(provider, models) =>
-              setDynamicModels((prev) => ({ ...prev, [provider]: models }))
-            }
-            onUpdateNode={handleUpdateNode}
-            onDeleteNode={handleDeleteNode}
-            onDeselect={() => setSelectedNodeId(null)}
-            onUpdateWorkflow={(patch) =>
-              updateActiveWorkflow((wf) => ({ ...wf, ...patch }))
-            }
-            onClearRunResults={() => {
-              setRunStates({});
-              setExecutionLogs([]);
-            }}
-          />
+
+          {showInspector && (
+            <div className="absolute inset-y-0 right-0 z-40 h-full shadow-xl lg:static lg:z-auto lg:shadow-none">
+              <NodeInspector
+                workflow={activeWorkflow}
+                selectedNode={selectedNode}
+                runState={selectedNode ? runStates[selectedNode.id] : undefined}
+                hasAnyRunResults={hasAnyRunResults}
+                providerHealth={providerHealth}
+                providerTokens={providerTokens}
+                dynamicModels={dynamicModels}
+                onTokenChange={(provider, token) =>
+                  setProviderTokens((prev) => ({ ...prev, [provider]: token }))
+                }
+                onModelsRefreshed={(provider, models) =>
+                  setDynamicModels((prev) => ({ ...prev, [provider]: models }))
+                }
+                onUpdateNode={handleUpdateNode}
+                onDeleteNode={handleDeleteNode}
+                onDeselect={() => setSelectedNodeId(null)}
+                onHidePanel={() => setShowInspector(false)}
+                onUpdateWorkflow={(patch) =>
+                  updateActiveWorkflow((wf) => ({ ...wf, ...patch }))
+                }
+                onClearRunResults={() => {
+                  setRunStates({});
+                  setExecutionLogs([]);
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
 

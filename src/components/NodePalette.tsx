@@ -5,6 +5,7 @@ import {
   FileOutput,
   GitBranch,
   GripVertical,
+  PanelLeftClose,
   PlaySquare,
   Plus,
 } from "lucide-react";
@@ -13,6 +14,7 @@ import type { NodeType, PaletteTemplate } from "../types/workflow";
 
 interface NodePaletteProps {
   onQuickAdd: (template: PaletteTemplate) => void;
+  onClose?: () => void;
 }
 
 const ICONS: Record<NodeType, React.ComponentType<{ className?: string }>> = {
@@ -23,7 +25,10 @@ const ICONS: Record<NodeType, React.ComponentType<{ className?: string }>> = {
   output: FileOutput,
 };
 
-export const NodePalette: React.FC<NodePaletteProps> = ({ onQuickAdd }) => {
+export const NodePalette: React.FC<NodePaletteProps> = ({
+  onQuickAdd,
+  onClose,
+}) => {
   const coreNodes = PALETTE_TEMPLATES.filter((t) => t.category === "core");
   const specialistNodes = PALETTE_TEMPLATES.filter(
     (t) => t.category === "specialist"
@@ -87,14 +92,27 @@ export const NodePalette: React.FC<NodePaletteProps> = ({ onQuickAdd }) => {
   );
 
   return (
-    <aside className="flex w-[264px] shrink-0 flex-col border-r border-slate-200 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-950/80">
-      <div className="border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
-        <h1 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Node Library
-        </h1>
-        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-          Drag onto canvas or click + to insert
-        </p>
+    <aside className="flex h-full w-[264px] max-w-[85vw] shrink-0 flex-col border-r border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-950 lg:bg-slate-50/70 lg:dark:bg-slate-950/80">
+      <div className="flex items-start justify-between gap-2 border-b border-slate-200 px-4 py-3.5 dark:border-slate-800">
+        <div className="min-w-0">
+          <h1 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Node Library
+          </h1>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            Drag onto canvas or click + to insert
+          </p>
+        </div>
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Hide Node Library"
+            title="Hide Node Library"
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <PanelLeftClose className="h-4 w-4" />
+          </button>
+        )}
       </div>
 
       <div className="flex-1 space-y-6 overflow-y-auto p-4">

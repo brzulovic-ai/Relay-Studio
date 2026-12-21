@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   Copy,
+  PanelRightClose,
   Trash2,
   X,
 } from "lucide-react";
@@ -43,6 +44,7 @@ interface NodeInspectorProps {
   onUpdateNode: (nodeId: string, patch: Partial<NodeData>) => void;
   onDeleteNode: (nodeId: string) => void;
   onDeselect: () => void;
+  onHidePanel?: () => void;
   onUpdateWorkflow: (patch: Partial<Workflow>) => void;
   onClearRunResults: () => void;
 }
@@ -60,6 +62,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   onUpdateNode,
   onDeleteNode,
   onDeselect,
+  onHidePanel,
   onUpdateWorkflow,
   onClearRunResults,
 }) => {
@@ -84,14 +87,27 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
     const taskCount = workflow.nodes.filter((n) => n.type === "task").length;
 
     return (
-      <aside className="flex w-[356px] shrink-0 flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-        <div className="border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-          <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Crew Configuration
-          </h2>
-          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-            Default provider, model parameters, and workflow settings
-          </p>
+      <aside className="flex h-full w-[340px] max-w-[90vw] shrink-0 flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 xl:w-[356px]">
+        <div className="flex items-start justify-between gap-2 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+          <div className="min-w-0">
+            <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Crew Configuration
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Default provider, model parameters, and workflow settings
+            </p>
+          </div>
+          {onHidePanel && (
+            <button
+              type="button"
+              onClick={onHidePanel}
+              aria-label="Hide Crew Configuration"
+              title="Hide Crew Configuration"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <PanelRightClose className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
@@ -252,7 +268,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   };
 
   return (
-    <aside className="flex w-[356px] shrink-0 flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
+    <aside className="flex h-full w-[340px] max-w-[90vw] shrink-0 flex-col border-l border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900 xl:w-[356px]">
       {/* Header */}
       <div className="flex items-start justify-between gap-2 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
         <div className="min-w-0">
@@ -263,14 +279,28 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
             {selectedNode.type} · {incomingCount} in · {outgoingCount} out
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onDeselect}
-          aria-label="Close node inspector"
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={onDeselect}
+            aria-label="Back to Crew Configuration"
+            title="Back to Crew Configuration"
+            className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          >
+            <X className="h-4 w-4" />
+          </button>
+          {onHidePanel && (
+            <button
+              type="button"
+              onClick={onHidePanel}
+              aria-label="Hide panel"
+              title="Hide panel"
+              className="flex h-7 w-7 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            >
+              <PanelRightClose className="h-4 w-4" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Tabs */}
