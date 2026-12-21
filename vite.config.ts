@@ -4,6 +4,8 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+const project = process.env.PROJECT || 'ProjectA';
+
 export default defineConfig(() => {
   const rawBase = process.env.BASE_PATH || process.env.VITE_BASE_PATH || '/';
   const normalizedBase =
@@ -11,6 +13,11 @@ export default defineConfig(() => {
 
   return {
     base: normalizedBase,
+    build: {
+      outDir: 'dist',
+      assetsDir: `assets${project}`,
+      emptyOutDir: true,
+    },
     plugins: [
       react(),
       tailwindcss(),

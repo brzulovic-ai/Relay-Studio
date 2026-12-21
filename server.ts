@@ -381,8 +381,8 @@ async function createServer() {
     }
   };
 
-  apiRouter.post("/models", handleModelsRequest);
-  apiRouter.get("/models", handleModelsRequest);
+  apiRouter.post("/v1/models", handleModelsRequest);
+  apiRouter.get("/v1/models", handleModelsRequest);
 
   apiRouter.post("/execute-node", async (req: Request, res: Response) => {
     try {

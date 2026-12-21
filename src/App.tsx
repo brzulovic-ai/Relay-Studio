@@ -22,6 +22,7 @@ import {
   wouldCreateCycle,
 } from "./utils/workflowEngine";
 import { apiUrl } from "./utils/api";
+import { executeOpenAICompatibleDirect } from "./utils/directExecution";
 import type {
   ProviderHealth,
   ProviderTokens,
@@ -466,40 +467,75 @@ export default function App() {
               ? providerTokens.litellm
               : undefined;
 
+        const promptInput = {
+          nodeType: node.type,
+          title: node.data.title,
+          role: node.data.role,
+          goal: node.data.goal,
+          backstory: node.data.backstory,
+          taskPrompt: resolvedPrompt,
+          expectedOutput: node.data.expectedOutput,
+          tools: node.data.tools ?? [],
+          branchCriteria: node.data.branchCriteria,
+          crewGoal: activeWorkflow.crewGoal,
+          upstreamContext: upstreamParts.join("\n\n"),
+        };
+
         const resp = await fetch(apiUrl("/api/execute-node"), {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           signal: controller.signal,
           body: JSON.stringify({
-            nodeType: node.type,
-            title: node.data.title,
-            role: node.data.role,
-            goal: node.data.goal,
-            backstory: node.data.backstory,
-            taskPrompt: resolvedPrompt,
-            expectedOutput: node.data.expectedOutput,
-            tools: node.data.tools ?? [],
+            ...promptInput,
             provider: resolvedCfg.provider,
             model: resolvedCfg.model,
             params: resolvedCfg.params,
             bearerToken,
-            branchCriteria: node.data.branchCriteria,
-            crewGoal: activeWorkflow.crewGoal,
-            upstreamContext: upstreamParts.join("\n\n"),
           }),
         });
 
-        const payload = (await resp.json()) as {
+        const contentType = resp.headers.get("content-type") || "";
+        const isJson = contentType.includes("application/json");
+
+        let ok = resp.ok;
+        let payload: {
           output?: string;
           provider?: "gemini" | "groq" | "litellm";
           model?: string;
           error?: string;
         };
 
+        if (resp.status === 405 || !isJson) {
+          const directResult = await executeOpenAICompatibleDirect({
+            provider: resolvedCfg.provider,
+            model: resolvedCfg.model,
+            params: resolvedCfg.params,
+            bearerToken,
+            litellmDefaultUrl: providerHealth.litellmDefaultUrl,
+            promptInput,
+            signal: controller.signal,
+            proxyStatus: resp.status,
+          });
+          ok = directResult.ok;
+          payload = {
+            output: directResult.output,
+            provider: directResult.provider,
+            model: directResult.model,
+            error: directResult.error,
+          };
+        } else {
+          payload = (await resp.json().catch(() => ({}))) as {
+            output?: string;
+            provider?: "gemini" | "groq" | "litellm";
+            model?: string;
+            error?: string;
+          };
+        }
+
         const finishedAt = Date.now();
         const durationMs = finishedAt - startedAt;
 
-        if (!resp.ok || payload.error) {
+        if (!ok || payload.error) {
           const errorMessage =
             payload.error || `Node failed with HTTP ${resp.status}`;
           setRunStates((prev) => ({
@@ -581,7 +617,7 @@ export default function App() {
       abortRef.current = null;
       setIsRunning(false);
     }
-  }, [activeWorkflow, handleStopRun, isRunning, providerTokens]);
+  }, [activeWorkflow, handleStopRun, isRunning, providerHealth.litellmDefaultUrl, providerTokens]);
 
   const handleSelectWorkflow = (id: string) => {
     setActiveWorkflowId(id);

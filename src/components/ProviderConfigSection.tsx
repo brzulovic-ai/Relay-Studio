@@ -136,7 +136,7 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
     };
 
     try {
-      let resp = await fetch(apiUrl("/api/models"), {
+      let resp = await fetch(apiUrl("/api/v1/models"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -146,7 +146,7 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
         }),
       });
 
-      // Fallback to GET /api/models if an intermediary proxy blocks POST
+      // Fallback to GET /api/v1/models if an intermediary proxy blocks POST
       if (resp.status === 405) {
         const qs = new URLSearchParams({ provider: value.provider });
         if (params.litellmBaseUrl?.trim()) {
@@ -156,7 +156,7 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
         if (currentBearerToken.trim()) {
           headers.Authorization = `Bearer ${currentBearerToken.trim()}`;
         }
-        resp = await fetch(`${apiUrl("/api/models")}?${qs.toString()}`, {
+        resp = await fetch(`${apiUrl("/api/v1/models")}?${qs.toString()}`, {
           method: "GET",
           headers,
         });
@@ -165,7 +165,7 @@ export const ProviderConfigSection: React.FC<ProviderConfigSectionProps> = ({
       const contentType = resp.headers.get("content-type") || "";
       const isJson = contentType.includes("application/json");
 
-      // If static hosting intercepted /api/models (405 or HTML fallback), try direct endpoint if credentials exist
+      // If static hosting intercepted /api/v1/models (405 or HTML fallback), try direct endpoint if credentials exist
       if (resp.status === 405 || !isJson) {
         if (value.provider === "groq" && currentBearerToken.trim()) {
           const directResp = await fetch(
