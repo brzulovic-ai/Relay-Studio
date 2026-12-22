@@ -26,6 +26,7 @@ import {
   wouldCreateCycle,
 } from "./utils/workflowEngine";
 import { apiUrl } from "./utils/api";
+import { getWorkflowSlug } from "./utils/slug";
 import {
   executeDecisionDirect,
   executeOpenAICompatibleDirect,
@@ -207,6 +208,56 @@ export default function App() {
       STARTER_WORKFLOWS[0],
     [workflows, activeWorkflowId]
   );
+
+  const lastSyncedSlugByIdRef = useRef<Map<string, string>>(new Map());
+
+  const syncCrewToA2A = useCallback(
+    async (
+      wf: Workflow,
+      explicitPrevSlug?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      if (providerHealth.apiProxyAvailable === false) {
+        return { ok: false, error: "Server backend unavailable." };
+      }
+      const slug = getWorkflowSlug(wf);
+      const previousSlug =
+        explicitPrevSlug ?? lastSyncedSlugByIdRef.current.get(wf.id);
+      try {
+        const resp = await fetch(apiUrl(`/api/a2a/crews/${slug}`), {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            crew: { ...wf, slug },
+            previousSlug:
+              previousSlug && previousSlug !== slug ? previousSlug : undefined,
+          }),
+        });
+        if (!resp.ok) {
+          const data = (await resp.json().catch(() => ({}))) as { error?: string };
+          return {
+            ok: false,
+            error: data.error || `HTTP ${resp.status}`,
+          };
+        }
+        lastSyncedSlugByIdRef.current.set(wf.id, slug);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "Network error.",
+        };
+      }
+    },
+    [providerHealth.apiProxyAvailable]
+  );
+
+  useEffect(() => {
+    if (providerHealth.apiProxyAvailable === false) return;
+    const timer = window.setTimeout(() => {
+      void syncCrewToA2A(activeWorkflow);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [activeWorkflow, providerHealth.apiProxyAvailable, syncCrewToA2A]);
 
   const allAvailableWorkflows = useMemo(() => {
     const map = new Map<string, Workflow>();
@@ -1492,6 +1543,17 @@ export default function App() {
   };
 
   const handleDeleteWorkflow = (id: string) => {
+    const doomed = workflows.find((w) => w.id === id);
+    if (doomed) {
+      const slug =
+        lastSyncedSlugByIdRef.current.get(id) ?? getWorkflowSlug(doomed);
+      lastSyncedSlugByIdRef.current.delete(id);
+      if (providerHealth.apiProxyAvailable !== false) {
+        void fetch(apiUrl(`/api/a2a/crews/${slug}`), { method: "DELETE" }).catch(
+          () => {}
+        );
+      }
+    }
     setWorkflows((prev) => {
       const next = prev.filter((w) => w.id !== id);
       if (id === activeWorkflowId && next.length > 0) {
@@ -1715,6 +1777,7 @@ export default function App() {
                 onUpdateWorkflow={(patch) =>
                   updateActiveWorkflow((wf) => ({ ...wf, ...patch }))
                 }
+                onSyncA2A={syncCrewToA2A}
                 onClearRunResults={() => {
                   setRunStates({});
                   setExecutionLogs([]);

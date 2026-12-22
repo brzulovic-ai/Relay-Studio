@@ -26,6 +26,8 @@ import type {
   Workflow,
   WorkflowNode,
 } from "../types/workflow";
+import { apiUrl } from "../utils/api";
+import { getWorkflowSlug, sanitizeCrewSlugInput } from "../utils/slug";
 import { resolveNodeProviderConfig } from "../utils/workflowEngine";
 import {
   DecisionConfigSection,
@@ -64,6 +66,10 @@ interface NodeInspectorProps {
   onDeselect: () => void;
   onHidePanel?: () => void;
   onUpdateWorkflow: (patch: Partial<Workflow>) => void;
+  onSyncA2A?: (
+    workflow: Workflow,
+    previousSlug?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   onClearRunResults: () => void;
   onRetryNode?: (nodeId: string) => void;
   isRunning?: boolean;
@@ -97,6 +103,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   onDeselect,
   onHidePanel,
   onUpdateWorkflow,
+  onSyncA2A,
   onClearRunResults,
   onRetryNode,
   isRunning = false,
@@ -111,6 +118,11 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
     onTabChange?.(next);
   };
   const [copied, setCopied] = useState(false);
+  const [a2aCopiedKey, setA2aCopiedKey] = useState<string | null>(null);
+  const [a2aSyncState, setA2aSyncState] = useState<{
+    status: "idle" | "saving" | "saved" | "error";
+    message?: string;
+  }>({ status: "idle" });
 
   const crewProviderConfig: ProviderConfig =
     workflow.defaultProviderConfig ?? DEFAULT_PROVIDER_CONFIG;
@@ -266,6 +278,143 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   : "Nodes run strictly one at a time in topological order."}
               </p>
             </div>
+
+            {(() => {
+              const effectiveSlug = getWorkflowSlug(workflow);
+              const origin =
+                typeof window !== "undefined" ? window.location.origin : "";
+              const cardPath = apiUrl(`/api/a2a/${effectiveSlug}/.well-known/agent.json`);
+              const rpcPath = apiUrl(`/api/a2a/${effectiveSlug}`);
+              const cardUrl = `${origin}${cardPath}`;
+              const rpcUrl = `${origin}${rpcPath}`;
+
+              const copyEndpoint = async (key: string, val: string) => {
+                try {
+                  await navigator.clipboard.writeText(val);
+                  setA2aCopiedKey(key);
+                  setTimeout(() => setA2aCopiedKey(null), 1500);
+                } catch {
+                  // Ignore clipboard errors
+                }
+              };
+
+              const handleSync = async () => {
+                if (!onSyncA2A) return;
+                setA2aSyncState({ status: "saving" });
+                const res = await onSyncA2A({ ...workflow, slug: effectiveSlug });
+                if (res.ok) {
+                  setA2aSyncState({
+                    status: "saved",
+                    message: `Live at /api/a2a/${effectiveSlug}`,
+                  });
+                } else {
+                  setA2aSyncState({
+                    status: "error",
+                    message: res.error || "Failed to sync Crew.",
+                  });
+                }
+              };
+
+              return (
+                <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      A2A API Endpoint
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!onSyncA2A || a2aSyncState.status === "saving"}
+                      onClick={handleSync}
+                      className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      {a2aSyncState.status === "saving"
+                        ? "Syncing..."
+                        : "Sync Route"}
+                    </button>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="crew-a2a-slug"
+                      className="mb-1 block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                    >
+                      Slug Name
+                    </label>
+                    <input
+                      id="crew-a2a-slug"
+                      type="text"
+                      value={workflow.slug ?? effectiveSlug}
+                      onChange={(e) => {
+                        const sanitized = sanitizeCrewSlugInput(e.target.value);
+                        onUpdateWorkflow({ slug: sanitized });
+                        setA2aSyncState({ status: "idle" });
+                      }}
+                      placeholder="my-crew-slug"
+                      className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                          Agent Card (GET)
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-slate-800 dark:text-slate-200">
+                          {cardPath}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => copyEndpoint("card", cardUrl)}
+                        aria-label="Copy Agent Card URL"
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        {a2aCopiedKey === "card" ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 dark:border-slate-800 dark:bg-slate-900">
+                      <div className="min-w-0">
+                        <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                          JSON-RPC 2.0 (POST)
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-slate-800 dark:text-slate-200">
+                          {rpcPath}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => copyEndpoint("rpc", rpcUrl)}
+                        aria-label="Copy A2A RPC URL"
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        {a2aCopiedKey === "rpc" ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {a2aSyncState.status === "saved" && (
+                    <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                      {a2aSyncState.message}
+                    </p>
+                  )}
+                  {a2aSyncState.status === "error" && (
+                    <p className="text-[11px] text-red-600 dark:text-red-400">
+                      {a2aSyncState.message}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
 
             <div>
               <label

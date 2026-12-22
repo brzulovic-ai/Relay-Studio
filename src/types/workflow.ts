@@ -131,6 +131,7 @@ export type CrewProcess = "sequential" | "hierarchical";
 
 export interface Workflow {
   id: string;
+  slug?: string;
   name: string;
   description: string;
   process: CrewProcess;
