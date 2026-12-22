@@ -67,6 +67,8 @@ export interface Workflow {
   description: string;
   process: CrewProcess;
   crewGoal: string;
+  category?: string;
+  tags?: string[];
   defaultProviderConfig?: ProviderConfig;
   updatedAt: string;
   nodes: WorkflowNode[];
@@ -103,5 +105,6 @@ export interface PaletteTemplate {
   label: string;
   subtitle: string;
   category: "core" | "specialist";
+  domain?: string;
   defaultData: NodeData;
 }
