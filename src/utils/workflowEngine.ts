@@ -99,6 +99,74 @@ export function getTopologicalOrder(
   };
 }
 
+export interface TopologicalLevelsResult {
+  levels: WorkflowNode[][];
+  hasCycle: boolean;
+}
+
+/**
+ * Groups DAG nodes into topological waves so independent branches
+ * in the same wave can execute concurrently when executionMode is "parallel".
+ */
+export function getTopologicalLevels(
+  nodes: WorkflowNode[],
+  edges: WorkflowEdge[]
+): TopologicalLevelsResult {
+  const nodeMap = new Map<string, WorkflowNode>();
+  const inDegree = new Map<string, number>();
+  const adj = new Map<string, string[]>();
+
+  for (const n of nodes) {
+    nodeMap.set(n.id, n);
+    inDegree.set(n.id, 0);
+    adj.set(n.id, []);
+  }
+
+  for (const e of edges) {
+    if (!nodeMap.has(e.source) || !nodeMap.has(e.target)) continue;
+    adj.get(e.source)!.push(e.target);
+    inDegree.set(e.target, (inDegree.get(e.target) ?? 0) + 1);
+  }
+
+  const sortByCanvas = (a: WorkflowNode, b: WorkflowNode) =>
+    a.position.x - b.position.x || a.position.y - b.position.y;
+
+  let currentWave: WorkflowNode[] = [];
+  for (const n of nodes) {
+    if ((inDegree.get(n.id) ?? 0) === 0) {
+      currentWave.push(n);
+    }
+  }
+  currentWave.sort(sortByCanvas);
+
+  const levels: WorkflowNode[][] = [];
+  let visitedCount = 0;
+
+  while (currentWave.length > 0) {
+    levels.push(currentWave);
+    visitedCount += currentWave.length;
+
+    const nextWave: WorkflowNode[] = [];
+    for (const current of currentWave) {
+      for (const nextId of adj.get(current.id) ?? []) {
+        const nextDeg = (inDegree.get(nextId) ?? 0) - 1;
+        inDegree.set(nextId, nextDeg);
+        if (nextDeg === 0) {
+          const nextNode = nodeMap.get(nextId);
+          if (nextNode) nextWave.push(nextNode);
+        }
+      }
+    }
+    nextWave.sort(sortByCanvas);
+    currentWave = nextWave;
+  }
+
+  return {
+    levels,
+    hasCycle: visitedCount !== nodes.length,
+  };
+}
+
 /**
  * Checks whether adding source -> target would create a cycle in the DAG.
  */
@@ -213,6 +281,8 @@ export function generateCrewCode(workflow: Workflow): {
       n.type === "gate" ||
       n.type === "decision" ||
       n.type === "subworkflow" ||
+      n.type === "webhook" ||
+      n.type === "code" ||
       n.type === "output"
   );
   const inputNode = workflow.nodes.find((n) => n.type === "input");
@@ -252,9 +322,19 @@ export function generateCrewCode(workflow: Workflow): {
               t.type === "subworkflow"
                 ? `Invoke sub-workflow "${t.data.subWorkflowName || t.data.subWorkflowId || "target"}" with bindings: ${(t.data.variableBindings ?? []).map((b) => `${b.targetVar}=${b.valueTemplate}`).join(", ") || "upstream"}.`
                 : "";
+            const webhookDesc =
+              t.type === "webhook"
+                ? `Call ${t.data.webhookMethod ?? "POST"} ${t.data.webhookUrl || "<url>"} with configured headers and body template.`
+                : "";
+            const codeDesc =
+              t.type === "code"
+                ? "Run sandboxed JavaScript transform over upstream input and workflow variables."
+                : "";
             const desc = (
               decisionDesc ||
               subwfDesc ||
+              webhookDesc ||
+              codeDesc ||
               t.data.taskPrompt ||
               t.data.branchCriteria ||
               `Execute ${t.data.title} using {${inputVar}}`
@@ -264,7 +344,11 @@ export function generateCrewCode(workflow: Workflow): {
                 ? "Calibrated probabilities (noul/choice/score) with confidence thresholds."
                 : t.type === "subworkflow"
                   ? `Sub-workflow deliverable exported as {{${t.data.outputVariableName || "sub_output"}}}.`
-                  : t.data.expectedOutput || "Structured markdown response."
+                  : t.type === "webhook"
+                    ? `HTTP response body${t.data.outputVariableName ? ` exported as {{${t.data.outputVariableName}}}` : ""}.`
+                    : t.type === "code"
+                      ? `Transformed value${t.data.outputVariableName ? ` exported as {{${t.data.outputVariableName}}}` : ""}.`
+                      : t.data.expectedOutput || "Structured markdown response."
             ).replace(/"/g, '\\"');
             const agentRef =
               t.type === "agent"

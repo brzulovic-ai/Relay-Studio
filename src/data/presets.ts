@@ -336,6 +336,36 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
     },
   },
   {
+    id: "tpl-webhook",
+    type: "webhook",
+    label: "Webhook Call",
+    subtitle: "Send or fetch HTTP JSON with variables",
+    category: "core",
+    defaultData: {
+      title: "Webhook Call",
+      webhookMethod: "POST",
+      webhookUrl: "",
+      webhookHeaders: [],
+      webhookBodyTemplate: '{\n  "event": "relay.step",\n  "payload": "{{upstream}}"\n}',
+      webhookTimeoutMs: 15000,
+      outputVariableName: "webhook_res",
+    },
+  },
+  {
+    id: "tpl-code",
+    type: "code",
+    label: "Code Transform",
+    subtitle: "Run sandboxed JavaScript on data",
+    category: "core",
+    defaultData: {
+      title: "Code Transform",
+      codeLanguage: "javascript",
+      codeSource:
+        "// Available: input (upstream text), vars (workflow variables)\nreturn {\n  length: input.length,\n  lines: input.split(\"\\n\").filter(Boolean).length,\n  content: input,\n};",
+      outputVariableName: "code_result",
+    },
+  },
+  {
     id: "tpl-output",
     type: "output",
     label: "Crew Output",

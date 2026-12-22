@@ -16,6 +16,7 @@ import type {
   DecisionEngine,
   DecisionQuestion,
   DecisionQuestionType,
+  ExecutionMode,
   NodeData,
 } from "../types/workflow";
 import type { DecisionTokens, ProviderHealth } from "./ProviderConfigSection";
@@ -79,6 +80,8 @@ export const DecisionConfigSection: React.FC<DecisionConfigSectionProps> = ({
   const engine: DecisionEngine = data.decisionEngine ?? "gemini-decision-2";
   const engineMeta = DECISION_ENGINE_CATALOG[engine];
   const threshold = data.decisionThreshold ?? 0.7;
+  const executionMode: ExecutionMode = data.decisionExecutionMode ?? "parallel";
+  const stopOnFail = Boolean(data.decisionStopOnFail);
   const questions = data.decisionQuestions ?? [];
 
   const isGeminiDecision =
@@ -348,6 +351,47 @@ export const DecisionConfigSection: React.FC<DecisionConfigSectionProps> = ({
             Answers below threshold are flagged REVIEW instead of PASS.
           </p>
         </div>
+
+        {/* Parallel / Sequential Execution Mode */}
+        <div className="mt-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+          <span className="mb-1.5 block text-xs text-slate-700 dark:text-slate-300">
+            Question Evaluation
+          </span>
+          <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800">
+            {(["parallel", "sequential"] as ExecutionMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => onUpdate({ decisionExecutionMode: mode })}
+                className={`rounded-md px-2.5 py-1.5 text-[11px] font-medium capitalize transition-colors ${
+                  executionMode === mode
+                    ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100"
+                    : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                }`}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+          <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            {executionMode === "parallel"
+              ? "All questions are scored together in one batched call (fastest, independent)."
+              : "Questions run in order, passing each prior answer as context to the next."}
+          </p>
+          {executionMode === "sequential" && (
+            <label className="mt-2 flex cursor-pointer items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300">
+              <input
+                type="checkbox"
+                checked={stopOnFail}
+                onChange={(e) =>
+                  onUpdate({ decisionStopOnFail: e.target.checked })
+                }
+                className="h-3.5 w-3.5 rounded border-slate-300 accent-violet-600 dark:border-slate-600"
+              />
+              Stop on first REVIEW (below threshold)
+            </label>
+          )}
+        </div>
       </div>
 
       {/* Extra Context Instructions */}
@@ -564,14 +608,30 @@ export const DecisionConfigSection: React.FC<DecisionConfigSectionProps> = ({
 interface DecisionResultsViewProps {
   results: DecisionAnswerResult[];
   threshold?: number;
+  mode?: ExecutionMode;
+  skippedKeys?: string[];
 }
 
 export const DecisionResultsView: React.FC<DecisionResultsViewProps> = ({
   results,
   threshold = 0.7,
+  mode,
+  skippedKeys = [],
 }) => {
   return (
     <div className="space-y-2.5">
+      {(mode || skippedKeys.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+          {mode && (
+            <span className="font-mono capitalize">Mode: {mode}</span>
+          )}
+          {skippedKeys.length > 0 && (
+            <span className="font-medium text-amber-700 dark:text-amber-400">
+              Short-circuited · skipped {skippedKeys.join(", ")}
+            </span>
+          )}
+        </div>
+      )}
       {results.map((r) => {
         const passed = Boolean(r.passesThreshold);
         const confPct =

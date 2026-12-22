@@ -19,6 +19,7 @@ import {
 import type {
   AgentTool,
   CrewProcess,
+  ExecutionMode,
   NodeData,
   NodeRunState,
   ProviderConfig,
@@ -36,7 +37,9 @@ import {
   type ProviderHealth,
   type ProviderTokens,
 } from "./ProviderConfigSection";
+import { CodeConfigSection } from "./CodeConfigSection";
 import { SubWorkflowConfigSection } from "./SubWorkflowConfigSection";
+import { WebhookConfigSection } from "./WebhookConfigSection";
 
 interface NodeInspectorProps {
   workflow: Workflow;
@@ -47,9 +50,11 @@ interface NodeInspectorProps {
   providerHealth?: ProviderHealth;
   providerTokens?: ProviderTokens;
   decisionTokens?: DecisionTokens;
+  webhookTokens?: Record<string, string>;
   dynamicModels?: Partial<Record<"groq" | "litellm", ProviderModelOption[]>>;
   onTokenChange?: (provider: "groq" | "litellm", token: string) => void;
   onDecisionTokenChange?: (engine: "jev" | "laya", token: string) => void;
+  onWebhookTokenChange?: (nodeId: string, token: string) => void;
   onModelsRefreshed?: (
     provider: "groq" | "litellm",
     models: ProviderModelOption[]
@@ -81,9 +86,11 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   providerHealth,
   providerTokens,
   decisionTokens,
+  webhookTokens,
   dynamicModels,
   onTokenChange,
   onDecisionTokenChange,
+  onWebhookTokenChange,
   onModelsRefreshed,
   onUpdateNode,
   onDeleteNode,
@@ -227,6 +234,36 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                 {workflow.process === "sequential"
                   ? "Nodes execute deterministically along your directed graph edges."
                   : "Agents align around the shared Crew Objective with delegation enabled."}
+              </p>
+            </div>
+
+            <div>
+              <span className="mb-1.5 block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Branch Execution
+              </span>
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                {(["sequential", "parallel"] as ExecutionMode[]).map((mode) => {
+                  const activeMode = workflow.executionMode ?? "sequential";
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => onUpdateWorkflow({ executionMode: mode })}
+                      className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
+                        activeMode === mode
+                          ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100"
+                          : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                      }`}
+                    >
+                      {mode}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                {(workflow.executionMode ?? "sequential") === "parallel"
+                  ? "Independent fan-out branches in the same wave run concurrently."
+                  : "Nodes run strictly one at a time in topological order."}
               </p>
             </div>
 
@@ -483,6 +520,8 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     <DecisionResultsView
                       results={runState.decisionResults}
                       threshold={runState.decisionThreshold}
+                      mode={runState.decisionExecutionMode}
+                      skippedKeys={runState.decisionSkippedKeys}
                     />
                   </div>
                 )}
@@ -580,6 +619,47 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     }
                     className="w-full resize-y rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm leading-relaxed text-slate-900 focus:border-blue-600 focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                   />
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
+                  <span className="mb-1.5 block text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Downstream Execution
+                  </span>
+                  <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-200/70 p-1 dark:bg-slate-800">
+                    {(["sequential", "parallel"] as ExecutionMode[]).map(
+                      (mode) => {
+                        const activeMode =
+                          selectedNode.data.inputExecutionMode ??
+                          workflow.executionMode ??
+                          "sequential";
+                        return (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => {
+                              onUpdateNode(selectedNode.id, {
+                                inputExecutionMode: mode,
+                              });
+                              onUpdateWorkflow({ executionMode: mode });
+                            }}
+                            className={`rounded-md px-3 py-1.5 text-xs font-medium capitalize transition-colors ${
+                              activeMode === mode
+                                ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100"
+                                : "text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
+                            }`}
+                          >
+                            {mode}
+                          </button>
+                        );
+                      }
+                    )}
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                    {(selectedNode.data.inputExecutionMode ??
+                      workflow.executionMode ??
+                      "sequential") === "parallel"
+                      ? "Fan-out branches downstream of this input execute concurrently in parallel waves."
+                      : "Downstream nodes execute strictly one step at a time."}
+                  </p>
                 </div>
               </>
             )}
@@ -698,9 +778,65 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
               />
             )}
 
+            {selectedNode.type === "webhook" && (
+              <WebhookConfigSection
+                nodeId={selectedNode.id}
+                data={selectedNode.data}
+                availableVariables={Array.from(
+                  new Set([
+                    ...workflow.nodes
+                      .filter((n) => n.type === "input" && n.data.variableName)
+                      .map((n) => n.data.variableName!),
+                    ...workflow.nodes
+                      .filter(
+                        (n) =>
+                          (n.type === "subworkflow" ||
+                            n.type === "webhook" ||
+                            n.type === "code") &&
+                          n.id !== selectedNode.id &&
+                          n.data.outputVariableName
+                      )
+                      .map((n) => n.data.outputVariableName!),
+                  ])
+                )}
+                bearerToken={webhookTokens?.[selectedNode.id] ?? ""}
+                onBearerTokenChange={(token) =>
+                  onWebhookTokenChange?.(selectedNode.id, token)
+                }
+                onUpdate={(patch) => onUpdateNode(selectedNode.id, patch)}
+              />
+            )}
+
+            {selectedNode.type === "code" && (
+              <CodeConfigSection
+                nodeId={selectedNode.id}
+                data={selectedNode.data}
+                availableVariables={Array.from(
+                  new Set([
+                    ...workflow.nodes
+                      .filter((n) => n.type === "input" && n.data.variableName)
+                      .map((n) => n.data.variableName!),
+                    ...workflow.nodes
+                      .filter(
+                        (n) =>
+                          (n.type === "subworkflow" ||
+                            n.type === "webhook" ||
+                            n.type === "code") &&
+                          n.id !== selectedNode.id &&
+                          n.data.outputVariableName
+                      )
+                      .map((n) => n.data.outputVariableName!),
+                  ])
+                )}
+                onUpdate={(patch) => onUpdateNode(selectedNode.id, patch)}
+              />
+            )}
+
             {selectedNode.type !== "input" &&
               selectedNode.type !== "decision" &&
-              selectedNode.type !== "subworkflow" && (
+              selectedNode.type !== "subworkflow" &&
+              selectedNode.type !== "webhook" &&
+              selectedNode.type !== "code" && (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">

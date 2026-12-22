@@ -5,6 +5,8 @@ export type NodeType =
   | "gate"
   | "decision"
   | "subworkflow"
+  | "webhook"
+  | "code"
   | "output";
 
 export type NodeStatus = "idle" | "queued" | "running" | "completed" | "error";
@@ -12,6 +14,8 @@ export type NodeStatus = "idle" | "queued" | "running" | "completed" | "error";
 export type DecisionQuestionType = "noul" | "choice" | "score";
 
 export type DecisionEngine = "gemini-decision-2" | "gemini-decision-1" | "jev" | "laya";
+
+export type ExecutionMode = "parallel" | "sequential";
 
 export interface DecisionQuestion {
   key: string;
@@ -39,6 +43,13 @@ export interface DecisionAnswerResult {
 export interface SubWorkflowBinding {
   targetVar: string;
   valueTemplate: string;
+}
+
+export type WebhookMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface WebhookHeader {
+  key: string;
+  value: string;
 }
 
 export type AgentTool =
@@ -81,15 +92,25 @@ export interface NodeData {
   allowDelegation?: boolean;
   inputValue?: string;
   variableName?: string;
+  inputExecutionMode?: ExecutionMode;
   branchCriteria?: string;
   decisionEngine?: DecisionEngine;
   decisionEndpoint?: string;
   decisionThreshold?: number;
+  decisionExecutionMode?: ExecutionMode;
+  decisionStopOnFail?: boolean;
   decisionQuestions?: DecisionQuestion[];
   subWorkflowId?: string;
   subWorkflowName?: string;
   variableBindings?: SubWorkflowBinding[];
   outputVariableName?: string;
+  webhookUrl?: string;
+  webhookMethod?: WebhookMethod;
+  webhookHeaders?: WebhookHeader[];
+  webhookBodyTemplate?: string;
+  webhookTimeoutMs?: number;
+  codeLanguage?: "javascript";
+  codeSource?: string;
 }
 
 export interface WorkflowNode {
@@ -113,6 +134,7 @@ export interface Workflow {
   name: string;
   description: string;
   process: CrewProcess;
+  executionMode?: ExecutionMode;
   crewGoal: string;
   category?: string;
   tags?: string[];
@@ -131,7 +153,12 @@ export interface NodeRunState {
   model?: string;
   decisionEngine?: DecisionEngine;
   decisionThreshold?: number;
+  decisionExecutionMode?: ExecutionMode;
+  decisionShortCircuited?: boolean;
+  decisionSkippedKeys?: string[];
   decisionResults?: DecisionAnswerResult[];
+  webhookStatus?: number;
+  webhookUrl?: string;
   subWorkflowSteps?: Array<{
     nodeTitle: string;
     nodeType: NodeType;

@@ -77,6 +77,26 @@ function buildSystemPrompt(node: WorkflowNode, crewGoal: string): string {
       `Exports output variable: {{${node.data.outputVariableName || "sub_output"}}}`,
     ].join("\n");
   }
+  if (node.type === "webhook") {
+    return [
+      `Webhook Call: ${node.data.webhookMethod ?? "POST"} ${node.data.webhookUrl || "<url>"}`,
+      node.data.outputVariableName
+        ? `Exports output variable: {{${node.data.outputVariableName}}}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+  if (node.type === "code") {
+    return [
+      "Sandboxed JavaScript Transform over `input` and `vars`.",
+      node.data.outputVariableName
+        ? `Exports output variable: {{${node.data.outputVariableName}}}`
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
   return [
     `Synthesize the final deliverable "${node.data.title}".`,
     node.data.expectedOutput
@@ -117,6 +137,17 @@ function buildUserPrompt(node: WorkflowNode): string {
     ]
       .filter(Boolean)
       .join("\n\n");
+  }
+  if (node.type === "webhook") {
+    return [
+      `${node.data.webhookMethod ?? "POST"} ${node.data.webhookUrl || "<url>"}`,
+      node.data.webhookBodyTemplate ? `Body:\n${node.data.webhookBodyTemplate}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  if (node.type === "code") {
+    return node.data.codeSource || "return input;";
   }
   if (node.type === "output") {
     return [
@@ -381,6 +412,34 @@ export function generateLangFlowJson(workflow: Workflow): string {
             type: "str",
             value: node.data.outputVariableName ?? "",
             display_name: "Output Variable Name",
+          },
+        };
+      } else if (node.type === "webhook") {
+        componentType = "APIRequest";
+        template = {
+          method: {
+            type: "str",
+            value: node.data.webhookMethod ?? "POST",
+            display_name: "Method",
+          },
+          urls: {
+            type: "str",
+            value: node.data.webhookUrl ?? "",
+            display_name: "URL",
+          },
+          body: {
+            type: "str",
+            value: node.data.webhookBodyTemplate ?? "",
+            display_name: "Body Template",
+          },
+        };
+      } else if (node.type === "code") {
+        componentType = "CustomComponent";
+        template = {
+          code: {
+            type: "code",
+            value: node.data.codeSource ?? "return input;",
+            display_name: "JavaScript Code",
           },
         };
       } else {

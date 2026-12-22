@@ -288,6 +288,8 @@ export async function executeDecisionDirect({
   questions,
   inputText,
   bearerToken,
+  executionMode,
+  stopOnFail,
   signal,
   proxyStatus,
 }: {
@@ -305,12 +307,17 @@ export async function executeDecisionDirect({
   }>;
   inputText: string;
   bearerToken?: string;
+  executionMode?: "parallel" | "sequential";
+  stopOnFail?: boolean;
   signal: AbortSignal;
   proxyStatus: number;
 }): Promise<{
   ok: boolean;
   output?: string;
   error?: string;
+  decisionExecutionMode?: "parallel" | "sequential";
+  decisionShortCircuited?: boolean;
+  decisionSkippedKeys?: string[];
   decisionResults?: import("../types/workflow").DecisionAnswerResult[];
 }> {
   if (engine === "gemini-decision-2" || engine === "gemini-decision-1") {
@@ -354,6 +361,8 @@ export async function executeDecisionDirect({
     };
   }
 
+  const mode = executionMode === "sequential" ? "sequential" : "parallel";
+
   const apiQuestions: Record<string, Record<string, unknown>> = {};
   for (const q of questions) {
     if (q.type === "noul") {
@@ -388,6 +397,135 @@ export async function executeDecisionDirect({
     "Content-Type": "application/json",
   };
   if (cleanToken) headers.Authorization = `Bearer ${cleanToken}`;
+
+  const normalizeForQuestion = (
+    q: (typeof questions)[number],
+    ans: Record<string, unknown>
+  ): import("../types/workflow").DecisionAnswerResult => {
+    const confidence =
+      typeof ans.confidence === "number" ? ans.confidence : undefined;
+    const noul = typeof ans.noul === "number" ? ans.noul : undefined;
+    const choice = typeof ans.choice === "string" ? ans.choice : undefined;
+    const score = typeof ans.score === "number" ? ans.score : undefined;
+    const probabilities =
+      ans.probabilities && typeof ans.probabilities === "object"
+        ? (ans.probabilities as Record<string, number>)
+        : undefined;
+    const legend =
+      ans.legend && typeof ans.legend === "object"
+        ? (ans.legend as Record<string, string>)
+        : undefined;
+    const passesThreshold =
+      q.type === "noul" && noul !== undefined
+        ? (confidence ?? Math.max(noul, 1 - noul)) >= threshold
+        : (confidence ?? 0) >= threshold;
+    return {
+      key: q.key,
+      type: q.type,
+      instructions: q.instructions,
+      confidence,
+      noul,
+      choice,
+      score,
+      probabilities,
+      legend,
+      passesThreshold,
+    };
+  };
+
+  const formatLine = (r: import("../types/workflow").DecisionAnswerResult) => {
+    const st = r.passesThreshold ? "PASS" : "REVIEW";
+    if (r.type === "noul") {
+      return `- ${r.key} [noul] -> P(yes)=${typeof r.noul === "number" ? `${(r.noul * 100).toFixed(1)}%` : "n/a"} [${st}]`;
+    }
+    if (r.type === "choice") {
+      return `- ${r.key} [choice] -> ${r.choice ?? "none"} [${st}]`;
+    }
+    return `- ${r.key} [score] -> ${typeof r.score === "number" ? r.score.toFixed(2) : "n/a"} [${st}]`;
+  };
+
+  if (mode === "sequential") {
+    const results: import("../types/workflow").DecisionAnswerResult[] = [];
+    const skippedKeys: string[] = [];
+
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      const stepInput =
+        results.length > 0
+          ? `${inputText}\n\nPrior decisions:\n${results.map(formatLine).join("\n")}`
+          : inputText;
+
+      const resp = await fetch(parsed.toString(), {
+        method: "POST",
+        headers,
+        signal,
+        body: JSON.stringify({
+          model: engine,
+          input: stepInput,
+          questions: { [q.key]: apiQuestions[q.key] },
+          threshold,
+        }),
+      });
+
+      const text = await resp.text();
+      let parsedBody: Record<string, unknown> = {};
+      try {
+        parsedBody = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      } catch {
+        parsedBody = {};
+      }
+
+      if (!resp.ok) {
+        return {
+          ok: false,
+          error:
+            (typeof parsedBody.error === "string" && parsedBody.error) ||
+            text.slice(0, 200) ||
+            `${label} direct request failed with HTTP ${resp.status}`,
+        };
+      }
+
+      const rawAnswers =
+        parsedBody.answers &&
+        typeof parsedBody.answers === "object" &&
+        !Array.isArray(parsedBody.answers)
+          ? (parsedBody.answers as Record<string, Record<string, unknown>>)
+          : undefined;
+
+      const ans = rawAnswers?.[q.key];
+      if (ans && typeof ans === "object") {
+        const entry = normalizeForQuestion(q, ans);
+        results.push(entry);
+        if (stopOnFail && !entry.passesThreshold) {
+          for (let j = i + 1; j < questions.length; j++) {
+            skippedKeys.push(questions[j].key);
+          }
+          break;
+        }
+      }
+    }
+
+    const summary =
+      results.length > 0
+        ? [
+            `DECISION SUMMARY (${engine} · sequential · threshold ${Math.round(threshold * 100)}%)`,
+            "",
+            ...results.map(formatLine),
+            ...(skippedKeys.length > 0
+              ? ["", `Short-circuited after REVIEW threshold miss. Skipped: ${skippedKeys.join(", ")}.`]
+              : []),
+          ].join("\n")
+        : `${label} completed with no answers.`;
+
+    return {
+      ok: true,
+      output: summary,
+      decisionExecutionMode: "sequential",
+      decisionShortCircuited: skippedKeys.length > 0,
+      decisionSkippedKeys: skippedKeys,
+      decisionResults: results,
+    };
+  }
 
   const resp = await fetch(parsed.toString(), {
     method: "POST",
@@ -431,59 +569,25 @@ export async function executeDecisionDirect({
     for (const q of questions) {
       const ans = rawAnswers[q.key];
       if (!ans || typeof ans !== "object") continue;
-      const confidence =
-        typeof ans.confidence === "number" ? ans.confidence : undefined;
-      const noul = typeof ans.noul === "number" ? ans.noul : undefined;
-      const choice = typeof ans.choice === "string" ? ans.choice : undefined;
-      const score = typeof ans.score === "number" ? ans.score : undefined;
-      const probabilities =
-        ans.probabilities && typeof ans.probabilities === "object"
-          ? (ans.probabilities as Record<string, number>)
-          : undefined;
-      const legend =
-        ans.legend && typeof ans.legend === "object"
-          ? (ans.legend as Record<string, string>)
-          : undefined;
-      const passesThreshold =
-        q.type === "noul" && noul !== undefined
-          ? (confidence ?? Math.max(noul, 1 - noul)) >= threshold
-          : (confidence ?? 0) >= threshold;
-      results.push({
-        key: q.key,
-        type: q.type,
-        instructions: q.instructions,
-        confidence,
-        noul,
-        choice,
-        score,
-        probabilities,
-        legend,
-        passesThreshold,
-      });
+      results.push(normalizeForQuestion(q, ans));
     }
   }
 
   const summary =
     results.length > 0
       ? [
-          `DECISION SUMMARY (${engine} · threshold ${Math.round(threshold * 100)}%)`,
+          `DECISION SUMMARY (${engine} · parallel · threshold ${Math.round(threshold * 100)}%)`,
           "",
-          ...results.map((r) => {
-            const st = r.passesThreshold ? "PASS" : "REVIEW";
-            if (r.type === "noul") {
-              return `- ${r.key} [noul] -> P(yes)=${typeof r.noul === "number" ? `${(r.noul * 100).toFixed(1)}%` : "n/a"} [${st}]`;
-            }
-            if (r.type === "choice") {
-              return `- ${r.key} [choice] -> ${r.choice ?? "none"} [${st}]`;
-            }
-            return `- ${r.key} [score] -> ${typeof r.score === "number" ? r.score.toFixed(2) : "n/a"} [${st}]`;
-          }),
+          ...results.map(formatLine),
         ].join("\n")
       : text || `${label} completed.`;
 
   return {
     ok: true,
     output: summary,
+    decisionExecutionMode: "parallel",
+    decisionShortCircuited: false,
+    decisionSkippedKeys: [],
     decisionResults: results,
   };
 }

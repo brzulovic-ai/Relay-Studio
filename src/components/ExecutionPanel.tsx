@@ -100,7 +100,7 @@ export const ExecutionPanel: React.FC<ExecutionPanelProps> = ({
             No execution trace yet
           </h2>
           <p className="mt-2 text-sm leading-relaxed text-slate-500 dark:text-slate-400">
-            Run your active workflow to watch each connected agent, task, and gate execute sequentially and inspect every intermediate deliverable.
+            Run your active workflow to watch each connected agent, task, and gate execute sequentially or in parallel waves and inspect every intermediate deliverable.
           </p>
           <button
             type="button"

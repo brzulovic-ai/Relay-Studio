@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   ClipboardList,
+  Code2,
   FileOutput,
   GitBranch,
   GitMerge,
@@ -12,6 +13,7 @@ import {
   RotateCcw,
   Scale,
   Trash2,
+  Webhook,
 } from "lucide-react";
 import type { NodeRunState, NodeType, WorkflowNode } from "../types/workflow";
 
@@ -77,6 +79,18 @@ const NODE_TYPE_META: Record<
     iconBg: "bg-teal-50 dark:bg-teal-950/60",
     iconColor: "text-teal-600 dark:text-teal-400",
   },
+  webhook: {
+    label: "Webhook",
+    icon: Webhook,
+    iconBg: "bg-sky-50 dark:bg-sky-950/60",
+    iconColor: "text-sky-600 dark:text-sky-400",
+  },
+  code: {
+    label: "Code",
+    icon: Code2,
+    iconBg: "bg-fuchsia-50 dark:bg-fuchsia-950/60",
+    iconColor: "text-fuchsia-600 dark:text-fuchsia-400",
+  },
   output: {
     label: "Output",
     icon: FileOutput,
@@ -130,10 +144,14 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   const toolCount = node.data.tools?.length ?? 0;
 
   const metadataParts = [meta.label];
-  if (node.type === "input" && node.data.variableName) {
-    metadataParts.push(`{{${node.data.variableName}}}`);
-  }
-  if (resolvedModelLabel && node.type !== "input") {
+  if (node.type === "input") {
+    if (node.data.variableName) {
+      metadataParts.push(`{{${node.data.variableName}}}`);
+    }
+    if (resolvedModelLabel) {
+      metadataParts.push(resolvedModelLabel);
+    }
+  } else if (resolvedModelLabel) {
     metadataParts.push(resolvedModelLabel);
   }
   if (toolCount > 0) {
@@ -150,8 +168,9 @@ export const NodeCard: React.FC<NodeCardProps> = ({
               const qs = node.data.decisionQuestions ?? [];
               if (qs.length === 0) return "Add noul, choice, or score questions";
               const thresholdPct = Math.round((node.data.decisionThreshold ?? 0.7) * 100);
+              const mode = node.data.decisionExecutionMode ?? "parallel";
               const keys = qs.map((q) => q.key).slice(0, 3).join(", ");
-              return `${qs.length} ${qs.length === 1 ? "question" : "questions"} (${keys}${qs.length > 3 ? ", …" : ""}) · min ${thresholdPct}%`;
+              return `${qs.length} ${qs.length === 1 ? "question" : "questions"} (${keys}${qs.length > 3 ? ", …" : ""}) · ${mode} · min ${thresholdPct}%`;
             })()
           : node.type === "subworkflow"
             ? (() => {
@@ -166,7 +185,27 @@ export const NodeCard: React.FC<NodeCardProps> = ({
                   : "";
                 return `${target}${bindLabel}${outLabel}`;
               })()
-            : node.data.role || node.data.taskPrompt || node.data.goal || "Configure node prompt";
+            : node.type === "webhook"
+              ? (() => {
+                  const method = node.data.webhookMethod ?? "POST";
+                  const url = node.data.webhookUrl?.trim();
+                  const outLabel = node.data.outputVariableName
+                    ? ` -> {{${node.data.outputVariableName}}}`
+                    : "";
+                  return url ? `${method} ${url}${outLabel}` : `${method} · Set webhook URL`;
+                })()
+              : node.type === "code"
+                ? (() => {
+                    const src = (node.data.codeSource ?? "")
+                      .split("\n")
+                      .map((l) => l.trim())
+                      .find((l) => l && !l.startsWith("//"));
+                    const outLabel = node.data.outputVariableName
+                      ? ` -> {{${node.data.outputVariableName}}}`
+                      : "";
+                    return src ? `${src}${outLabel}` : "JavaScript transform over input & vars";
+                  })()
+                : node.data.role || node.data.taskPrompt || node.data.goal || "Configure node prompt";
 
   const status = runState?.status ?? "idle";
 

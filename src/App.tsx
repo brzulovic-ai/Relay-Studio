@@ -11,6 +11,7 @@ import type {
   DecisionAnswerResult,
   DecisionEngine,
   ExecutionLogEntry,
+  ExecutionMode,
   NodeData,
   NodeRunState,
   PaletteTemplate,
@@ -19,6 +20,7 @@ import type {
 } from "./types/workflow";
 import {
   autoLayoutNodes,
+  getTopologicalLevels,
   getTopologicalOrder,
   resolveNodeProviderConfig,
   wouldCreateCycle,
@@ -108,6 +110,9 @@ export default function App() {
     jev: "",
     laya: "",
   });
+  const [webhookTokens, setWebhookTokens] = useState<Record<string, string>>(
+    {}
+  );
   const [dynamicModels, setDynamicModels] = useState<
     Partial<Record<"groq" | "litellm", ProviderModelOption[]>>
   >({});
@@ -528,10 +533,9 @@ export default function App() {
           );
         }
 
-        const { order: subOrder, hasCycle: subHasCycle } = getTopologicalOrder(
-          targetWf.nodes,
-          targetWf.edges
-        );
+        const { levels: subLevels, hasCycle: subHasCycle } =
+          getTopologicalLevels(targetWf.nodes, targetWf.edges);
+        const subOrder = subLevels.flat();
         if (subHasCycle) {
           return failSub(
             `Target sub-workflow "${targetWf.name}" contains a cycle.`
@@ -557,10 +561,7 @@ export default function App() {
         const nextStack = new Set(callStack);
         nextStack.add(targetWf.id);
 
-        for (const subNode of subOrder) {
-          if (controller.signal.aborted) {
-            return failSub("Sub-workflow aborted.");
-          }
+        const runSubNode = async (subNode: WorkflowNode) => {
           const stepStart = Date.now();
           const subRes = await executeSingleNode({
             node: subNode,
@@ -577,29 +578,61 @@ export default function App() {
             status: subRes.ok ? "completed" : "error",
             durationMs: Date.now() - stepStart,
           });
-          if (!subRes.ok) {
-            const finishedAt = Date.now();
-            const durationMs = finishedAt - startedAt;
-            const errMsg = `${targetWf.name} → ${subNode.data.title}: ${subRes.error || "Failed."}`;
-            if (!suppressUi) {
-              setRunStates((prev) => ({
-                ...prev,
-                [node.id]: {
-                  status: "error",
-                  error: errMsg,
-                  durationMs,
-                  subWorkflowSteps: subSteps,
-                },
-              }));
-              setExecutionLogs((prev) =>
-                prev.map((l) =>
-                  l.id === logId
-                    ? { ...l, status: "error", finishedAt, durationMs, error: errMsg }
-                    : l
-                )
-              );
+          return { subNode, subRes };
+        };
+
+        const reportSubError = (subNode: WorkflowNode, err?: string) => {
+          const finishedAt = Date.now();
+          const durationMs = finishedAt - startedAt;
+          const errMsg = `${targetWf.name} → ${subNode.data.title}: ${err || "Failed."}`;
+          if (!suppressUi) {
+            setRunStates((prev) => ({
+              ...prev,
+              [node.id]: {
+                status: "error",
+                error: errMsg,
+                durationMs,
+                subWorkflowSteps: subSteps,
+              },
+            }));
+            setExecutionLogs((prev) =>
+              prev.map((l) =>
+                l.id === logId
+                  ? { ...l, status: "error", finishedAt, durationMs, error: errMsg }
+                  : l
+              )
+            );
+          }
+          return { ok: false, error: errMsg };
+        };
+
+        const targetInputMode = targetWf.nodes.find(
+          (n) => n.type === "input"
+        )?.data.inputExecutionMode;
+        const targetIsParallel =
+          (targetWf.executionMode ?? targetInputMode ?? "sequential") ===
+          "parallel";
+
+        if (targetIsParallel) {
+          for (const wave of subLevels) {
+            if (controller.signal.aborted) {
+              return failSub("Sub-workflow aborted.");
             }
-            return { ok: false, error: errMsg };
+            const results = await Promise.all(wave.map(runSubNode));
+            const failed = results.find((r) => !r.subRes.ok);
+            if (failed) {
+              return reportSubError(failed.subNode, failed.subRes.error);
+            }
+          }
+        } else {
+          for (const subNode of subOrder) {
+            if (controller.signal.aborted) {
+              return failSub("Sub-workflow aborted.");
+            }
+            const { subRes } = await runSubNode(subNode);
+            if (!subRes.ok) {
+              return reportSubError(subNode, subRes.error);
+            }
           }
         }
 
@@ -650,6 +683,187 @@ export default function App() {
         return { ok: true, output: finalSubOut };
       }
 
+      // Outbound HTTP Webhook node
+      if (node.type === "webhook") {
+        const resolvedUrl = interpolate(node.data.webhookUrl).trim();
+        const method = node.data.webhookMethod ?? "POST";
+        const resolvedHeaders = (node.data.webhookHeaders ?? []).map((h) => ({
+          key: h.key.trim(),
+          value: interpolate(h.value),
+        }));
+        const resolvedBody = interpolate(node.data.webhookBodyTemplate);
+        const webhookToken = webhookTokens[node.id] ?? "";
+
+        const resp = await fetch(apiUrl("/api/execute-node"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            nodeType: "webhook",
+            webhookUrl: resolvedUrl,
+            webhookMethod: method,
+            webhookHeaders: resolvedHeaders,
+            webhookBodyTemplate: resolvedBody,
+            webhookTimeoutMs: node.data.webhookTimeoutMs ?? 15000,
+            bearerToken: webhookToken || undefined,
+          }),
+        });
+
+        const payload = (await resp.json().catch(() => ({}))) as {
+          output?: string;
+          model?: string;
+          webhookStatus?: number;
+          webhookUrl?: string;
+          error?: string;
+        };
+
+        const finishedAt = Date.now();
+        const durationMs = finishedAt - startedAt;
+
+        if (!resp.ok || payload.error) {
+          const errorMessage =
+            payload.error || `Webhook failed with HTTP ${resp.status}.`;
+          if (!suppressUi) {
+            setRunStates((prev) => ({
+              ...prev,
+              [node.id]: {
+                status: "error",
+                error: errorMessage,
+                durationMs,
+                model: method,
+                webhookStatus: payload.webhookStatus,
+                webhookUrl: payload.webhookUrl ?? resolvedUrl,
+              },
+            }));
+            setExecutionLogs((prev) =>
+              prev.map((l) =>
+                l.id === logId
+                  ? { ...l, status: "error", finishedAt, durationMs, error: errorMessage }
+                  : l
+              )
+            );
+          }
+          return { ok: false, error: errorMessage };
+        }
+
+        const outputText = payload.output ?? "";
+        outputsByNode.set(node.id, outputText);
+        if (node.data.outputVariableName?.trim()) {
+          inputVariables[node.data.outputVariableName.trim()] = outputText;
+        }
+        if (!suppressUi) {
+          setRunStates((prev) => ({
+            ...prev,
+            [node.id]: {
+              status: "completed",
+              output: outputText,
+              durationMs,
+              model: payload.model ?? method,
+              webhookStatus: payload.webhookStatus,
+              webhookUrl: payload.webhookUrl ?? resolvedUrl,
+            },
+          }));
+          setExecutionLogs((prev) =>
+            prev.map((l) =>
+              l.id === logId
+                ? {
+                    ...l,
+                    status: "completed",
+                    finishedAt,
+                    durationMs,
+                    model: payload.model ?? method,
+                    output: outputText,
+                  }
+                : l
+            )
+          );
+        }
+        return { ok: true, output: outputText };
+      }
+
+      // Sandboxed JavaScript Code Transform node
+      if (node.type === "code") {
+        const resp = await fetch(apiUrl("/api/execute-node"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            nodeType: "code",
+            codeSource: node.data.codeSource ?? "",
+            upstreamContext: upstreamJoined,
+            variables: inputVariables,
+          }),
+        });
+
+        const payload = (await resp.json().catch(() => ({}))) as {
+          output?: string;
+          model?: string;
+          error?: string;
+        };
+
+        const finishedAt = Date.now();
+        const durationMs = finishedAt - startedAt;
+
+        if (!resp.ok || payload.error) {
+          const errorMessage =
+            payload.error ||
+            (resp.status === 405
+              ? "Code nodes require the server backend (server.ts) to run safely."
+              : `Code node failed with HTTP ${resp.status}.`);
+          if (!suppressUi) {
+            setRunStates((prev) => ({
+              ...prev,
+              [node.id]: {
+                status: "error",
+                error: errorMessage,
+                durationMs,
+                model: "javascript",
+              },
+            }));
+            setExecutionLogs((prev) =>
+              prev.map((l) =>
+                l.id === logId
+                  ? { ...l, status: "error", finishedAt, durationMs, error: errorMessage }
+                  : l
+              )
+            );
+          }
+          return { ok: false, error: errorMessage };
+        }
+
+        const outputText = payload.output ?? "";
+        outputsByNode.set(node.id, outputText);
+        if (node.data.outputVariableName?.trim()) {
+          inputVariables[node.data.outputVariableName.trim()] = outputText;
+        }
+        if (!suppressUi) {
+          setRunStates((prev) => ({
+            ...prev,
+            [node.id]: {
+              status: "completed",
+              output: outputText,
+              durationMs,
+              model: payload.model ?? "javascript",
+            },
+          }));
+          setExecutionLogs((prev) =>
+            prev.map((l) =>
+              l.id === logId
+                ? {
+                    ...l,
+                    status: "completed",
+                    finishedAt,
+                    durationMs,
+                    model: payload.model ?? "javascript",
+                    output: outputText,
+                  }
+                : l
+            )
+          );
+        }
+        return { ok: true, output: outputText };
+      }
+
       // Interpolate {{variable}} tokens in prompt fields
       const resolvedPrompt = interpolate(node.data.taskPrompt);
       const resolvedCriteria = interpolate(node.data.branchCriteria);
@@ -659,6 +873,11 @@ export default function App() {
       const decisionEngine: DecisionEngine =
         node.data.decisionEngine ?? "gemini-decision-2";
       const decisionThreshold = node.data.decisionThreshold ?? 0.7;
+      const decisionExecutionMode: ExecutionMode =
+        node.data.decisionExecutionMode === "sequential"
+          ? "sequential"
+          : "parallel";
+      const decisionStopOnFail = Boolean(node.data.decisionStopOnFail);
       const decisionEndpoint =
         node.data.decisionEndpoint?.trim() ||
         (decisionEngine === "jev"
@@ -711,6 +930,9 @@ export default function App() {
         model?: string;
         decisionEngine?: DecisionEngine;
         decisionThreshold?: number;
+        decisionExecutionMode?: ExecutionMode;
+        decisionShortCircuited?: boolean;
+        decisionSkippedKeys?: string[];
         decisionResults?: DecisionAnswerResult[];
         error?: string;
       } = {};
@@ -730,6 +952,8 @@ export default function App() {
             questions: node.data.decisionQuestions ?? [],
             inputText: decisionInputText,
             bearerToken,
+            executionMode: decisionExecutionMode,
+            stopOnFail: decisionStopOnFail,
             signal: controller.signal,
             proxyStatus: 405,
           });
@@ -739,6 +963,10 @@ export default function App() {
             model: decisionEngine,
             decisionEngine,
             decisionThreshold,
+            decisionExecutionMode:
+              directDec.decisionExecutionMode ?? decisionExecutionMode,
+            decisionShortCircuited: directDec.decisionShortCircuited,
+            decisionSkippedKeys: directDec.decisionSkippedKeys,
             decisionResults: directDec.decisionResults,
             error: directDec.error,
           };
@@ -781,6 +1009,8 @@ export default function App() {
                   decisionEngine,
                   decisionEndpoint,
                   decisionThreshold,
+                  decisionExecutionMode,
+                  decisionStopOnFail,
                   decisionQuestions: node.data.decisionQuestions ?? [],
                 }
               : {}),
@@ -805,6 +1035,8 @@ export default function App() {
               questions: node.data.decisionQuestions ?? [],
               inputText: decisionInputText,
               bearerToken,
+              executionMode: decisionExecutionMode,
+              stopOnFail: decisionStopOnFail,
               signal: controller.signal,
               proxyStatus: resp.status,
             });
@@ -814,6 +1046,10 @@ export default function App() {
               model: decisionEngine,
               decisionEngine,
               decisionThreshold,
+              decisionExecutionMode:
+                directDec.decisionExecutionMode ?? decisionExecutionMode,
+              decisionShortCircuited: directDec.decisionShortCircuited,
+              decisionSkippedKeys: directDec.decisionSkippedKeys,
               decisionResults: directDec.decisionResults,
               error: directDec.error,
             };
@@ -843,6 +1079,9 @@ export default function App() {
             model?: string;
             decisionEngine?: DecisionEngine;
             decisionThreshold?: number;
+            decisionExecutionMode?: ExecutionMode;
+            decisionShortCircuited?: boolean;
+            decisionSkippedKeys?: string[];
             decisionResults?: DecisionAnswerResult[];
             error?: string;
           };
@@ -910,6 +1149,11 @@ export default function App() {
             decisionEngine: payload.decisionEngine ?? (isDecision ? decisionEngine : undefined),
             decisionThreshold:
               payload.decisionThreshold ?? (isDecision ? decisionThreshold : undefined),
+            decisionExecutionMode:
+              payload.decisionExecutionMode ??
+              (isDecision ? decisionExecutionMode : undefined),
+            decisionShortCircuited: payload.decisionShortCircuited,
+            decisionSkippedKeys: payload.decisionSkippedKeys,
             decisionResults: payload.decisionResults,
           },
         }));
@@ -939,6 +1183,7 @@ export default function App() {
       providerHealth.layaDefaultUrl,
       providerHealth.litellmDefaultUrl,
       providerTokens,
+      webhookTokens,
     ]
   );
 
@@ -956,10 +1201,11 @@ export default function App() {
       return;
     }
 
-    const { order, hasCycle } = getTopologicalOrder(
+    const { levels, hasCycle } = getTopologicalLevels(
       activeWorkflow.nodes,
       activeWorkflow.edges
     );
+    const order = levels.flat();
 
     if (hasCycle) {
       setNotice({
@@ -991,30 +1237,65 @@ export default function App() {
       }
     }
 
+    const inputNodeMode = order.find((n) => n.type === "input")?.data
+      .inputExecutionMode;
+    const isParallel =
+      (activeWorkflow.executionMode ?? inputNodeMode ?? "sequential") ===
+      "parallel";
+
     try {
-      for (const node of order) {
-        if (controller.signal.aborted) break;
-        const result = await executeSingleNode({
-          node,
-          workflow: activeWorkflow,
-          outputsByNode,
-          inputVariables,
-          controller,
-        });
-        if (!result.ok) {
-          setNotice({
-            type: "error",
-            text: `${node.data.title}: ${result.error || "Execution failed."}`,
+      if (isParallel) {
+        for (const wave of levels) {
+          if (controller.signal.aborted) break;
+          const results = await Promise.all(
+            wave.map(async (node) => ({
+              node,
+              result: await executeSingleNode({
+                node,
+                workflow: activeWorkflow,
+                outputsByNode,
+                inputVariables,
+                controller,
+              }),
+            }))
+          );
+          const failed = results.find((r) => !r.result.ok);
+          if (failed) {
+            setNotice({
+              type: "error",
+              text: `${failed.node.data.title}: ${failed.result.error || "Execution failed."}`,
+            });
+            setIsRunning(false);
+            return;
+          }
+        }
+      } else {
+        for (const node of order) {
+          if (controller.signal.aborted) break;
+          const result = await executeSingleNode({
+            node,
+            workflow: activeWorkflow,
+            outputsByNode,
+            inputVariables,
+            controller,
           });
-          setIsRunning(false);
-          return;
+          if (!result.ok) {
+            setNotice({
+              type: "error",
+              text: `${node.data.title}: ${result.error || "Execution failed."}`,
+            });
+            setIsRunning(false);
+            return;
+          }
         }
       }
 
       if (!controller.signal.aborted) {
         setNotice({
           type: "success",
-          text: `Crew "${activeWorkflow.name}" completed all ${order.length} steps.`,
+          text: isParallel
+            ? `Crew "${activeWorkflow.name}" completed ${order.length} steps across ${levels.length} parallel waves.`
+            : `Crew "${activeWorkflow.name}" completed all ${order.length} steps.`,
         });
       }
     } catch (err: unknown) {
@@ -1413,12 +1694,16 @@ export default function App() {
                 providerHealth={providerHealth}
                 providerTokens={providerTokens}
                 decisionTokens={decisionTokens}
+                webhookTokens={webhookTokens}
                 dynamicModels={dynamicModels}
                 onTokenChange={(provider, token) =>
                   setProviderTokens((prev) => ({ ...prev, [provider]: token }))
                 }
                 onDecisionTokenChange={(engine, token) =>
                   setDecisionTokens((prev) => ({ ...prev, [engine]: token }))
+                }
+                onWebhookTokenChange={(nodeId, token) =>
+                  setWebhookTokens((prev) => ({ ...prev, [nodeId]: token }))
                 }
                 onModelsRefreshed={(provider, models) =>
                   setDynamicModels((prev) => ({ ...prev, [provider]: models }))

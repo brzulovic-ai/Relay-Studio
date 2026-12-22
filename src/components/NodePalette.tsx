@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   ClipboardList,
+  Code2,
   FileOutput,
   GitBranch,
   GitMerge,
@@ -13,6 +14,7 @@ import {
   Plus,
   Scale,
   Search,
+  Webhook,
   X,
 } from "lucide-react";
 import { PALETTE_TEMPLATES } from "../data/presets";
@@ -30,6 +32,8 @@ const ICONS: Record<NodeType, React.ComponentType<{ className?: string }>> = {
   gate: GitBranch,
   decision: Scale,
   subworkflow: GitMerge,
+  webhook: Webhook,
+  code: Code2,
   output: FileOutput,
 };
 

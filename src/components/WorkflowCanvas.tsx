@@ -698,6 +698,13 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
             resolvedModelLabel = bindCount
               ? `${bindCount} ${bindCount === 1 ? "var" : "vars"}`
               : "Sub-flow";
+          } else if (node.type === "input") {
+            resolvedModelLabel =
+              node.data.inputExecutionMode ?? workflow.executionMode ?? "sequential";
+          } else if (node.type === "webhook") {
+            resolvedModelLabel = node.data.webhookMethod ?? "POST";
+          } else if (node.type === "code") {
+            resolvedModelLabel = "JavaScript";
           } else {
             const cfg = resolveNodeProviderConfig(node, workflow);
             const providerLabel =
