@@ -8,6 +8,8 @@ import { TemplatesView } from "./components/TemplatesView";
 import { WorkflowCanvas } from "./components/WorkflowCanvas";
 import { STARTER_WORKFLOWS, type ProviderModelOption } from "./data/presets";
 import type {
+  DecisionAnswerResult,
+  DecisionEngine,
   ExecutionLogEntry,
   NodeData,
   NodeRunState,
@@ -22,8 +24,12 @@ import {
   wouldCreateCycle,
 } from "./utils/workflowEngine";
 import { apiUrl } from "./utils/api";
-import { executeOpenAICompatibleDirect } from "./utils/directExecution";
+import {
+  executeDecisionDirect,
+  executeOpenAICompatibleDirect,
+} from "./utils/directExecution";
 import type {
+  DecisionTokens,
   ProviderHealth,
   ProviderTokens,
 } from "./components/ProviderConfigSection";
@@ -98,6 +104,10 @@ export default function App() {
     groq: "",
     litellm: "",
   });
+  const [decisionTokens, setDecisionTokens] = useState<DecisionTokens>({
+    jev: "",
+    laya: "",
+  });
   const [dynamicModels, setDynamicModels] = useState<
     Partial<Record<"groq" | "litellm", ProviderModelOption[]>>
   >({});
@@ -134,12 +144,16 @@ export default function App() {
           ok?: boolean;
           providers?: ProviderHealth;
           litellmDefaultUrl?: string;
+          jevDefaultUrl?: string;
+          layaDefaultUrl?: string;
           githubUrl?: string;
         };
         if (data?.providers) {
           setProviderHealth({
             ...data.providers,
             litellmDefaultUrl: data.litellmDefaultUrl,
+            jevDefaultUrl: data.jevDefaultUrl,
+            layaDefaultUrl: data.layaDefaultUrl,
             apiProxyAvailable: Boolean(data.ok),
           });
         } else {
@@ -444,8 +458,28 @@ export default function App() {
         resolvedPrompt = resolvedPrompt.replaceAll(`{{${k}}}`, v);
       }
 
-      const bearerToken =
-        resolvedCfg.provider === "groq"
+      const isDecision = node.type === "decision";
+      const decisionEngine: DecisionEngine =
+        node.data.decisionEngine ?? "gemini-decision-2";
+      const decisionThreshold = node.data.decisionThreshold ?? 0.7;
+      const decisionEndpoint =
+        node.data.decisionEndpoint?.trim() ||
+        (decisionEngine === "jev"
+          ? providerHealth.jevDefaultUrl
+          : decisionEngine === "laya"
+            ? providerHealth.layaDefaultUrl
+            : undefined);
+      const isGeminiDecision =
+        decisionEngine === "gemini-decision-2" ||
+        decisionEngine === "gemini-decision-1";
+
+      const bearerToken = isDecision
+        ? decisionEngine === "jev"
+          ? decisionTokens.jev
+          : decisionEngine === "laya"
+            ? decisionTokens.laya
+            : undefined
+        : resolvedCfg.provider === "groq"
           ? providerTokens.groq
           : resolvedCfg.provider === "litellm"
             ? providerTokens.litellm
@@ -465,37 +499,71 @@ export default function App() {
         upstreamContext: upstreamParts.join("\n\n"),
       };
 
+      const decisionInputText = [
+        promptInput.upstreamContext.trim(),
+        promptInput.taskPrompt.trim(),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
       let ok = false;
       let httpStatus = 0;
       let payload: {
         output?: string;
         provider?: "gemini" | "groq" | "litellm";
         model?: string;
+        decisionEngine?: DecisionEngine;
+        decisionThreshold?: number;
+        decisionResults?: DecisionAnswerResult[];
         error?: string;
       } = {};
 
       const shouldTryDirectFirst =
         providerHealth.apiProxyAvailable === false &&
-        (resolvedCfg.provider === "groq" || resolvedCfg.provider === "litellm");
+        (isDecision ||
+          resolvedCfg.provider === "groq" ||
+          resolvedCfg.provider === "litellm");
 
       if (shouldTryDirectFirst) {
-        const directResult = await executeOpenAICompatibleDirect({
-          provider: resolvedCfg.provider,
-          model: resolvedCfg.model,
-          params: resolvedCfg.params,
-          bearerToken,
-          litellmDefaultUrl: providerHealth.litellmDefaultUrl,
-          promptInput,
-          signal: controller.signal,
-          proxyStatus: 405,
-        });
-        ok = directResult.ok;
-        payload = {
-          output: directResult.output,
-          provider: directResult.provider,
-          model: directResult.model,
-          error: directResult.error,
-        };
+        if (isDecision) {
+          const directDec = await executeDecisionDirect({
+            engine: decisionEngine,
+            endpoint: decisionEndpoint,
+            threshold: decisionThreshold,
+            questions: node.data.decisionQuestions ?? [],
+            inputText: decisionInputText,
+            bearerToken,
+            signal: controller.signal,
+            proxyStatus: 405,
+          });
+          ok = directDec.ok;
+          payload = {
+            output: directDec.output,
+            model: decisionEngine,
+            decisionEngine,
+            decisionThreshold,
+            decisionResults: directDec.decisionResults,
+            error: directDec.error,
+          };
+        } else {
+          const directResult = await executeOpenAICompatibleDirect({
+            provider: resolvedCfg.provider,
+            model: resolvedCfg.model,
+            params: resolvedCfg.params,
+            bearerToken,
+            litellmDefaultUrl: providerHealth.litellmDefaultUrl,
+            promptInput,
+            signal: controller.signal,
+            proxyStatus: 405,
+          });
+          ok = directResult.ok;
+          payload = {
+            output: directResult.output,
+            provider: directResult.provider,
+            model: directResult.model,
+            error: directResult.error,
+          };
+        }
       } else {
         const resp = await fetch(apiUrl("/api/execute-node"), {
           method: "POST",
@@ -503,10 +571,22 @@ export default function App() {
           signal: controller.signal,
           body: JSON.stringify({
             ...promptInput,
-            provider: resolvedCfg.provider,
-            model: resolvedCfg.model,
+            provider: isDecision
+              ? isGeminiDecision
+                ? "gemini"
+                : undefined
+              : resolvedCfg.provider,
+            model: isDecision ? decisionEngine : resolvedCfg.model,
             params: resolvedCfg.params,
             bearerToken,
+            ...(isDecision
+              ? {
+                  decisionEngine,
+                  decisionEndpoint,
+                  decisionThreshold,
+                  decisionQuestions: node.data.decisionQuestions ?? [],
+                }
+              : {}),
           }),
         });
         httpStatus = resp.status;
@@ -520,28 +600,53 @@ export default function App() {
             ...prev,
             apiProxyAvailable: false,
           }));
-          const directResult = await executeOpenAICompatibleDirect({
-            provider: resolvedCfg.provider,
-            model: resolvedCfg.model,
-            params: resolvedCfg.params,
-            bearerToken,
-            litellmDefaultUrl: providerHealth.litellmDefaultUrl,
-            promptInput,
-            signal: controller.signal,
-            proxyStatus: resp.status,
-          });
-          ok = directResult.ok;
-          payload = {
-            output: directResult.output,
-            provider: directResult.provider,
-            model: directResult.model,
-            error: directResult.error,
-          };
+          if (isDecision) {
+            const directDec = await executeDecisionDirect({
+              engine: decisionEngine,
+              endpoint: decisionEndpoint,
+              threshold: decisionThreshold,
+              questions: node.data.decisionQuestions ?? [],
+              inputText: decisionInputText,
+              bearerToken,
+              signal: controller.signal,
+              proxyStatus: resp.status,
+            });
+            ok = directDec.ok;
+            payload = {
+              output: directDec.output,
+              model: decisionEngine,
+              decisionEngine,
+              decisionThreshold,
+              decisionResults: directDec.decisionResults,
+              error: directDec.error,
+            };
+          } else {
+            const directResult = await executeOpenAICompatibleDirect({
+              provider: resolvedCfg.provider,
+              model: resolvedCfg.model,
+              params: resolvedCfg.params,
+              bearerToken,
+              litellmDefaultUrl: providerHealth.litellmDefaultUrl,
+              promptInput,
+              signal: controller.signal,
+              proxyStatus: resp.status,
+            });
+            ok = directResult.ok;
+            payload = {
+              output: directResult.output,
+              provider: directResult.provider,
+              model: directResult.model,
+              error: directResult.error,
+            };
+          }
         } else {
           payload = (await resp.json().catch(() => ({}))) as {
             output?: string;
             provider?: "gemini" | "groq" | "litellm";
             model?: string;
+            decisionEngine?: DecisionEngine;
+            decisionThreshold?: number;
+            decisionResults?: DecisionAnswerResult[];
             error?: string;
           };
         }
@@ -559,8 +664,13 @@ export default function App() {
             status: "error",
             error: errorMessage,
             durationMs,
-            provider: resolvedCfg.provider,
-            model: resolvedCfg.model,
+            provider: isDecision
+              ? isGeminiDecision
+                ? "gemini"
+                : undefined
+              : resolvedCfg.provider,
+            model: isDecision ? decisionEngine : resolvedCfg.model,
+            decisionEngine: isDecision ? decisionEngine : undefined,
           },
         }));
         setExecutionLogs((prev) =>
@@ -582,14 +692,25 @@ export default function App() {
       const outputText = payload.output ?? "";
       outputsByNode.set(node.id, outputText);
 
+      const finalProvider = isDecision
+        ? payload.provider ?? (isGeminiDecision ? "gemini" : undefined)
+        : payload.provider || resolvedCfg.provider;
+      const finalModel = isDecision
+        ? payload.model || decisionEngine
+        : payload.model || resolvedCfg.model;
+
       setRunStates((prev) => ({
         ...prev,
         [node.id]: {
           status: "completed",
           output: outputText,
           durationMs,
-          provider: payload.provider || resolvedCfg.provider,
-          model: payload.model || resolvedCfg.model,
+          provider: finalProvider,
+          model: finalModel,
+          decisionEngine: payload.decisionEngine ?? (isDecision ? decisionEngine : undefined),
+          decisionThreshold:
+            payload.decisionThreshold ?? (isDecision ? decisionThreshold : undefined),
+          decisionResults: payload.decisionResults,
         },
       }));
       setExecutionLogs((prev) =>
@@ -600,8 +721,8 @@ export default function App() {
                 status: "completed",
                 finishedAt,
                 durationMs,
-                provider: payload.provider || resolvedCfg.provider,
-                model: payload.model || resolvedCfg.model,
+                provider: finalProvider,
+                model: finalModel,
                 output: outputText,
               }
             : l
@@ -609,7 +730,14 @@ export default function App() {
       );
       return { ok: true, output: outputText };
     },
-    [providerHealth.apiProxyAvailable, providerHealth.litellmDefaultUrl, providerTokens]
+    [
+      decisionTokens,
+      providerHealth.apiProxyAvailable,
+      providerHealth.jevDefaultUrl,
+      providerHealth.layaDefaultUrl,
+      providerHealth.litellmDefaultUrl,
+      providerTokens,
+    ]
   );
 
   const handleRunCrew = useCallback(async () => {
@@ -1076,9 +1204,13 @@ export default function App() {
                 hasAnyRunResults={hasAnyRunResults}
                 providerHealth={providerHealth}
                 providerTokens={providerTokens}
+                decisionTokens={decisionTokens}
                 dynamicModels={dynamicModels}
                 onTokenChange={(provider, token) =>
                   setProviderTokens((prev) => ({ ...prev, [provider]: token }))
+                }
+                onDecisionTokenChange={(engine, token) =>
+                  setDecisionTokens((prev) => ({ ...prev, [engine]: token }))
                 }
                 onModelsRefreshed={(provider, models) =>
                   setDynamicModels((prev) => ({ ...prev, [provider]: models }))

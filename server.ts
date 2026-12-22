@@ -15,7 +15,37 @@ const ALLOWED_GEMINI_MODELS = new Set([
   "gemini-3.5-flash-lite",
 ]);
 
+const ALLOWED_DECISION_MODELS = new Set([
+  "gemini-decision-2",
+  "gemini-decision-1",
+]);
+
 const ALLOWED_THINKING_LEVELS = new Set(["low", "medium", "high"]);
+
+const DECISION_KEY_REGEX = /^[A-Za-z0-9_-]{1,64}$/;
+
+interface RawDecisionQuestion {
+  key?: unknown;
+  type?: unknown;
+  instructions?: unknown;
+  trueDescription?: unknown;
+  falseDescription?: unknown;
+  options?: unknown;
+  levels?: unknown;
+}
+
+interface NormalizedDecisionAnswer {
+  key: string;
+  type: "noul" | "choice" | "score";
+  instructions: string;
+  confidence?: number;
+  noul?: number;
+  choice?: string;
+  score?: number;
+  probabilities?: Record<string, number>;
+  legend?: Record<string, string>;
+  passesThreshold?: boolean;
+}
 
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -28,6 +58,237 @@ function getGeminiClient(): GoogleGenAI {
     apiKey,
     httpOptions: { headers: { "User-Agent": "aistudio-build" } },
   });
+}
+
+function getDecisionsClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    const err = new Error(
+      "GEMINI_API_KEY is not configured. Add it in Settings > Secrets to execute Gemini Decision nodes."
+    ) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  return new GoogleGenAI({
+    apiKey,
+    apiVersion: "v1beta",
+    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+  });
+}
+
+function buildDecisionPayloadQuestions(rawQuestions: unknown): {
+  apiQuestions: Record<string, Record<string, unknown>>;
+  meta: Map<string, { type: "noul" | "choice" | "score"; instructions: string }>;
+} {
+  if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+    const err = new Error(
+      "Decision node requires at least one question."
+    ) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  if (rawQuestions.length > 1000) {
+    const err = new Error(
+      "Decision node supports at most 1,000 questions per request."
+    ) as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+
+  const apiQuestions: Record<string, Record<string, unknown>> = {};
+  const meta = new Map<
+    string,
+    { type: "noul" | "choice" | "score"; instructions: string }
+  >();
+
+  for (const item of rawQuestions as RawDecisionQuestion[]) {
+    const key = typeof item?.key === "string" ? item.key.trim() : "";
+    if (!DECISION_KEY_REGEX.test(key)) {
+      const err = new Error(
+        `Invalid decision question key "${key}". Use 1-64 characters matching [A-Za-z0-9_-].`
+      ) as Error & { status?: number };
+      err.status = 400;
+      throw err;
+    }
+    if (apiQuestions[key]) {
+      const err = new Error(
+        `Duplicate decision question key "${key}". Each key must be unique.`
+      ) as Error & { status?: number };
+      err.status = 400;
+      throw err;
+    }
+    const instructions =
+      typeof item?.instructions === "string" ? item.instructions.trim() : "";
+    if (!instructions) {
+      const err = new Error(
+        `Decision question "${key}" is missing instructions.`
+      ) as Error & { status?: number };
+      err.status = 400;
+      throw err;
+    }
+
+    const qType = item?.type;
+    if (qType === "noul") {
+      const trueDesc =
+        typeof item.trueDescription === "string"
+          ? item.trueDescription.trim()
+          : "";
+      const falseDesc =
+        typeof item.falseDescription === "string"
+          ? item.falseDescription.trim()
+          : "";
+      apiQuestions[key] = {
+        type: "noul",
+        instructions,
+        ...(trueDesc || falseDesc
+          ? {
+              criteria: {
+                true_description: trueDesc,
+                false_description: falseDesc,
+              },
+            }
+          : {}),
+      };
+      meta.set(key, { type: "noul", instructions });
+    } else if (qType === "choice") {
+      const rawOptions =
+        item.options && typeof item.options === "object" && !Array.isArray(item.options)
+          ? (item.options as Record<string, unknown>)
+          : {};
+      const criteria: Record<string, string> = {};
+      for (const [optKey, optDesc] of Object.entries(rawOptions)) {
+        const cleanOptKey = optKey.trim();
+        if (!cleanOptKey) continue;
+        criteria[cleanOptKey] = typeof optDesc === "string" ? optDesc.trim() : "";
+      }
+      const optCount = Object.keys(criteria).length;
+      if (optCount < 2 || optCount > 255) {
+        const err = new Error(
+          `Choice question "${key}" requires between 2 and 255 options.`
+        ) as Error & { status?: number };
+        err.status = 400;
+        throw err;
+      }
+      apiQuestions[key] = {
+        type: "choice",
+        instructions,
+        criteria,
+      };
+      meta.set(key, { type: "choice", instructions });
+    } else if (qType === "score") {
+      const levels = Array.isArray(item.levels)
+        ? item.levels
+            .map((l) => (typeof l === "string" ? l.trim() : ""))
+            .filter(Boolean)
+        : [];
+      if (levels.length < 2 || levels.length > 255) {
+        const err = new Error(
+          `Score question "${key}" requires between 2 and 255 non-empty rubric levels.`
+        ) as Error & { status?: number };
+        err.status = 400;
+        throw err;
+      }
+      apiQuestions[key] = {
+        type: "score",
+        instructions,
+        criteria: levels,
+      };
+      meta.set(key, { type: "score", instructions });
+    } else {
+      const err = new Error(
+        `Unsupported decision question type "${String(qType)}" for "${key}". Use noul, choice, or score.`
+      ) as Error & { status?: number };
+      err.status = 400;
+      throw err;
+    }
+  }
+
+  return { apiQuestions, meta };
+}
+
+function normalizeDecisionAnswers(
+  rawAnswers: Record<string, Record<string, unknown>>,
+  meta: Map<string, { type: "noul" | "choice" | "score"; instructions: string }>,
+  threshold: number
+): NormalizedDecisionAnswer[] {
+  const results: NormalizedDecisionAnswer[] = [];
+  for (const [key, qMeta] of meta.entries()) {
+    const ans = rawAnswers[key];
+    if (!ans || typeof ans !== "object") continue;
+    const confidence =
+      typeof ans.confidence === "number" && Number.isFinite(ans.confidence)
+        ? ans.confidence
+        : undefined;
+    const probs =
+      ans.probabilities &&
+      typeof ans.probabilities === "object" &&
+      !Array.isArray(ans.probabilities)
+        ? (ans.probabilities as Record<string, number>)
+        : undefined;
+    const legend =
+      ans.legend && typeof ans.legend === "object" && !Array.isArray(ans.legend)
+        ? (ans.legend as Record<string, string>)
+        : undefined;
+
+    const entry: NormalizedDecisionAnswer = {
+      key,
+      type: qMeta.type,
+      instructions: qMeta.instructions,
+      confidence,
+      probabilities: probs,
+      legend,
+    };
+
+    if (qMeta.type === "noul" && typeof ans.noul === "number") {
+      entry.noul = ans.noul;
+      entry.passesThreshold = (confidence ?? Math.max(ans.noul, 1 - ans.noul)) >= threshold;
+    } else if (qMeta.type === "choice" && typeof ans.choice === "string") {
+      entry.choice = ans.choice;
+      entry.passesThreshold = (confidence ?? 0) >= threshold;
+    } else if (qMeta.type === "score" && typeof ans.score === "number") {
+      entry.score = ans.score;
+      const topProb = probs
+        ? Math.max(...Object.values(probs).filter((v) => typeof v === "number"))
+        : confidence ?? 0;
+      entry.passesThreshold = topProb >= threshold || (confidence ?? 0) >= threshold;
+    }
+
+    results.push(entry);
+  }
+  return results;
+}
+
+function formatDecisionSummary(
+  engine: string,
+  threshold: number,
+  results: NormalizedDecisionAnswer[]
+): string {
+  const lines = [
+    `DECISION SUMMARY (${engine} · threshold ${Math.round(threshold * 100)}%)`,
+    "",
+  ];
+  for (const r of results) {
+    const status = r.passesThreshold ? "PASS" : "REVIEW";
+    const confStr =
+      typeof r.confidence === "number"
+        ? `confidence=${(r.confidence * 100).toFixed(1)}%`
+        : "confidence=n/a";
+    if (r.type === "noul") {
+      const pYes =
+        typeof r.noul === "number" ? `${(r.noul * 100).toFixed(1)}%` : "n/a";
+      lines.push(`- ${r.key} [noul] -> P(yes)=${pYes} (${confStr}) [${status}]`);
+    } else if (r.type === "choice") {
+      lines.push(
+        `- ${r.key} [choice] -> ${r.choice ?? "none"} (${confStr}) [${status}]`
+      );
+    } else if (r.type === "score") {
+      const scoreVal = typeof r.score === "number" ? r.score.toFixed(2) : "n/a";
+      lines.push(
+        `- ${r.key} [score] -> ${scoreVal} (${confStr}) [${status}]`
+      );
+    }
+  }
+  return lines.join("\n");
 }
 
 function buildPrompts(body: Record<string, unknown>): {
@@ -235,6 +496,8 @@ async function createServer() {
         gemini: Boolean(process.env.GEMINI_API_KEY),
         groq: Boolean(process.env.GROQ_API_KEY),
         litellm: Boolean(process.env.LITELLM_API_KEY),
+        jev: Boolean(process.env.JEV_API_URL),
+        laya: Boolean(process.env.LAYA_BASE_URL),
       },
       envKeys: {
         GEMINI_API_KEY: Boolean(process.env.GEMINI_API_KEY),
@@ -242,8 +505,14 @@ async function createServer() {
         GROQ_API_KEY: Boolean(process.env.GROQ_API_KEY),
         LITELLM_API_KEY: Boolean(process.env.LITELLM_API_KEY),
         LITELLM_BASE_URL: Boolean(process.env.LITELLM_BASE_URL),
+        JEV_API_URL: Boolean(process.env.JEV_API_URL),
+        JEV_API_KEY: Boolean(process.env.JEV_API_KEY),
+        LAYA_BASE_URL: Boolean(process.env.LAYA_BASE_URL),
+        LAYA_API_KEY: Boolean(process.env.LAYA_API_KEY),
       },
       litellmDefaultUrl: process.env.LITELLM_BASE_URL || "http://localhost:4000",
+      jevDefaultUrl: process.env.JEV_API_URL || "",
+      layaDefaultUrl: process.env.LAYA_BASE_URL || "http://localhost:8000",
       githubUrl: process.env.GITHUB_URL || process.env.VITE_GITHUB_URL || "",
     });
   });
@@ -395,14 +664,201 @@ async function createServer() {
   apiRouter.post("/execute-node", async (req: Request, res: Response) => {
     try {
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const provider =
-        body.provider === "groq" || body.provider === "litellm"
-          ? body.provider
-          : "gemini";
       const bearerToken =
         typeof body.bearerToken === "string"
           ? body.bearerToken.trim().replace(/^Bearer\s+/i, "").trim()
           : "";
+
+      // Dedicated System 1 Decision Model path (Gemini Decision 2/1, Jev, Laya)
+      if (body.nodeType === "decision") {
+        const rawEngine =
+          typeof body.decisionEngine === "string"
+            ? body.decisionEngine.trim()
+            : "gemini-decision-2";
+        const engine =
+          rawEngine === "gemini-decision-1" ||
+          rawEngine === "jev" ||
+          rawEngine === "laya"
+            ? rawEngine
+            : "gemini-decision-2";
+
+        const rawThreshold = Number(body.decisionThreshold);
+        const threshold = Number.isFinite(rawThreshold)
+          ? Math.min(0.99, Math.max(0.5, rawThreshold))
+          : 0.7;
+
+        const inputText = [
+          typeof body.upstreamContext === "string"
+            ? body.upstreamContext.trim()
+            : "",
+          typeof body.taskPrompt === "string" ? body.taskPrompt.trim() : "",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        if (!inputText) {
+          return res.status(400).json({
+            error:
+              "Decision node input is empty. Connect an upstream node or add context instructions.",
+          });
+        }
+
+        const { apiQuestions, meta } = buildDecisionPayloadQuestions(
+          body.decisionQuestions
+        );
+
+        if (ALLOWED_DECISION_MODELS.has(engine)) {
+          const decisionsAi = getDecisionsClient();
+          const result = await decisionsAi.decisions.create({
+            model: engine,
+            input: inputText,
+            questions: apiQuestions as never,
+          });
+
+          const rawAnswers = result.answers as
+            | Record<string, Record<string, unknown>>
+            | undefined;
+          if (!rawAnswers || Object.keys(rawAnswers).length === 0) {
+            const feedback = (result as { prompt_feedback?: unknown })
+              .prompt_feedback;
+            return res.status(400).json({
+              error: feedback
+                ? `Gemini Decisions API returned no answers: ${JSON.stringify(feedback)}`
+                : "Gemini Decisions API returned no answers for this input.",
+            });
+          }
+
+          const decisionResults = normalizeDecisionAnswers(
+            rawAnswers,
+            meta,
+            threshold
+          );
+          const outputText = formatDecisionSummary(
+            engine,
+            threshold,
+            decisionResults
+          );
+
+          return res.json({
+            output: outputText,
+            provider: "gemini",
+            model: engine,
+            decisionEngine: engine,
+            decisionThreshold: threshold,
+            decisionResults,
+          });
+        }
+
+        // External System 1 engines: Jev (TypeSafe AI) or Laya (self-hosted open-weight)
+        const isJev = engine === "jev";
+        const engineLabel = isJev ? "Jev (TypeSafe AI)" : "Laya";
+        const rawEndpoint =
+          (typeof body.decisionEndpoint === "string" &&
+            body.decisionEndpoint.trim()) ||
+          (isJev ? process.env.JEV_API_URL : process.env.LAYA_BASE_URL) ||
+          "";
+
+        if (!rawEndpoint) {
+          return res.status(400).json({
+            error: `${engineLabel} endpoint URL is not configured. Enter it in the node Inspector or set ${isJev ? "JEV_API_URL" : "LAYA_BASE_URL"} on the server.`,
+          });
+        }
+
+        let parsedEndpoint: URL;
+        try {
+          parsedEndpoint = new URL(rawEndpoint);
+          if (
+            parsedEndpoint.protocol !== "http:" &&
+            parsedEndpoint.protocol !== "https:"
+          ) {
+            throw new Error("Invalid protocol");
+          }
+        } catch {
+          return res.status(400).json({
+            error: `Invalid ${engineLabel} endpoint URL. Provide a valid http:// or https:// URL.`,
+          });
+        }
+
+        const apiKey =
+          bearerToken ||
+          (isJev ? process.env.JEV_API_KEY : process.env.LAYA_API_KEY) ||
+          "";
+
+        if (isJev && !apiKey) {
+          return res.status(400).json({
+            error:
+              "Jev requires a Bearer API key. Enter it in the node Inspector or set JEV_API_KEY on the server.",
+          });
+        }
+
+        const headers: Record<string, string> = {
+          "Content-Type": "application/json",
+        };
+        if (apiKey) {
+          headers.Authorization = `Bearer ${apiKey}`;
+        }
+
+        const targetUrl = parsedEndpoint.toString();
+        const extResp = await fetch(targetUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: engine,
+            input: inputText,
+            questions: apiQuestions,
+            threshold,
+          }),
+        });
+
+        const extText = await extResp.text();
+        let extData: Record<string, unknown> = {};
+        try {
+          extData = extText ? (JSON.parse(extText) as Record<string, unknown>) : {};
+        } catch {
+          extData = {};
+        }
+
+        if (!extResp.ok) {
+          const errDetail =
+            (typeof extData.error === "string" && extData.error) ||
+            (typeof (extData.error as { message?: unknown })?.message === "string"
+              ? (extData.error as { message: string }).message
+              : "") ||
+            (typeof extData.message === "string" && extData.message) ||
+            extText.slice(0, 240) ||
+            `${engineLabel} request failed with HTTP ${extResp.status}`;
+          return res.status(extResp.status).json({ error: errDetail });
+        }
+
+        const rawExtAnswers =
+          extData.answers &&
+          typeof extData.answers === "object" &&
+          !Array.isArray(extData.answers)
+            ? (extData.answers as Record<string, Record<string, unknown>>)
+            : undefined;
+
+        const decisionResults = rawExtAnswers
+          ? normalizeDecisionAnswers(rawExtAnswers, meta, threshold)
+          : [];
+
+        const outputText =
+          decisionResults.length > 0
+            ? formatDecisionSummary(engine, threshold, decisionResults)
+            : extText || `${engineLabel} returned HTTP ${extResp.status} with an empty response.`;
+
+        return res.json({
+          output: outputText,
+          model: engine,
+          decisionEngine: engine,
+          decisionThreshold: threshold,
+          decisionResults,
+        });
+      }
+
+      const provider =
+        body.provider === "groq" || body.provider === "litellm"
+          ? body.provider
+          : "gemini";
       const params = (body.params ?? {}) as {
         thinkingLevel?: string;
         temperature?: number;

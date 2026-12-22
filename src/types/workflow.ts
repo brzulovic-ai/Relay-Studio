@@ -1,6 +1,33 @@
-export type NodeType = "input" | "agent" | "task" | "gate" | "output";
+export type NodeType = "input" | "agent" | "task" | "gate" | "decision" | "output";
 
 export type NodeStatus = "idle" | "queued" | "running" | "completed" | "error";
+
+export type DecisionQuestionType = "noul" | "choice" | "score";
+
+export type DecisionEngine = "gemini-decision-2" | "gemini-decision-1" | "jev" | "laya";
+
+export interface DecisionQuestion {
+  key: string;
+  type: DecisionQuestionType;
+  instructions: string;
+  trueDescription?: string;
+  falseDescription?: string;
+  options?: Record<string, string>;
+  levels?: string[];
+}
+
+export interface DecisionAnswerResult {
+  key: string;
+  type: DecisionQuestionType;
+  instructions: string;
+  confidence?: number;
+  noul?: number;
+  choice?: string;
+  score?: number;
+  probabilities?: Record<string, number>;
+  legend?: Record<string, string>;
+  passesThreshold?: boolean;
+}
 
 export type AgentTool =
   | "google_search"
@@ -43,6 +70,10 @@ export interface NodeData {
   inputValue?: string;
   variableName?: string;
   branchCriteria?: string;
+  decisionEngine?: DecisionEngine;
+  decisionEndpoint?: string;
+  decisionThreshold?: number;
+  decisionQuestions?: DecisionQuestion[];
 }
 
 export interface WorkflowNode {
@@ -82,6 +113,9 @@ export interface NodeRunState {
   durationMs?: number;
   provider?: LLMProvider;
   model?: string;
+  decisionEngine?: DecisionEngine;
+  decisionThreshold?: number;
+  decisionResults?: DecisionAnswerResult[];
 }
 
 export interface ExecutionLogEntry {

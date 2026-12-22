@@ -9,6 +9,7 @@ import {
   Loader2,
   PlaySquare,
   RotateCcw,
+  Scale,
   Trash2,
 } from "lucide-react";
 import type { NodeRunState, NodeType, WorkflowNode } from "../types/workflow";
@@ -61,6 +62,12 @@ const NODE_TYPE_META: Record<
     icon: GitBranch,
     iconBg: "bg-amber-50 dark:bg-amber-950/60",
     iconColor: "text-amber-600 dark:text-amber-400",
+  },
+  decision: {
+    label: "Decision",
+    icon: Scale,
+    iconBg: "bg-violet-50 dark:bg-violet-950/60",
+    iconColor: "text-violet-600 dark:text-violet-400",
   },
   output: {
     label: "Output",
@@ -129,7 +136,15 @@ export const NodeCard: React.FC<NodeCardProps> = ({
       ? node.data.inputValue || "Configure workflow starting input"
       : node.type === "gate"
         ? node.data.branchCriteria || "Review upstream output criteria"
-        : node.data.role || node.data.taskPrompt || node.data.goal || "Configure node prompt";
+        : node.type === "decision"
+          ? (() => {
+              const qs = node.data.decisionQuestions ?? [];
+              if (qs.length === 0) return "Add noul, choice, or score questions";
+              const thresholdPct = Math.round((node.data.decisionThreshold ?? 0.7) * 100);
+              const keys = qs.map((q) => q.key).slice(0, 3).join(", ");
+              return `${qs.length} ${qs.length === 1 ? "question" : "questions"} (${keys}${qs.length > 3 ? ", …" : ""}) · min ${thresholdPct}%`;
+            })()
+          : node.data.role || node.data.taskPrompt || node.data.goal || "Configure node prompt";
 
   const status = runState?.status ?? "idle";
 

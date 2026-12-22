@@ -211,6 +211,7 @@ export function generateCrewCode(workflow: Workflow): {
       n.type === "task" ||
       n.type === "agent" ||
       n.type === "gate" ||
+      n.type === "decision" ||
       n.type === "output"
   );
   const inputNode = workflow.nodes.find((n) => n.type === "input");
@@ -242,13 +243,20 @@ export function generateCrewCode(workflow: Workflow): {
       : tasks
           .map((t, idx) => {
             const key = `${slugify(t.data.title)}_task_${idx + 1}`;
+            const decisionDesc =
+              t.type === "decision"
+                ? `Run System 1 decision engine (${t.data.decisionEngine ?? "gemini-decision-2"}) over upstream output for questions: ${(t.data.decisionQuestions ?? []).map((q) => q.key).join(", ") || "none"}.`
+                : "";
             const desc = (
+              decisionDesc ||
               t.data.taskPrompt ||
               t.data.branchCriteria ||
               `Execute ${t.data.title} using {${inputVar}}`
             ).replace(/"/g, '\\"');
             const expected = (
-              t.data.expectedOutput || "Structured markdown response."
+              t.type === "decision"
+                ? "Calibrated probabilities (noul/choice/score) with confidence thresholds."
+                : t.data.expectedOutput || "Structured markdown response."
             ).replace(/"/g, '\\"');
             const agentRef =
               t.type === "agent"

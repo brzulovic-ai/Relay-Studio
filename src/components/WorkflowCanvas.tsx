@@ -61,15 +61,84 @@ interface NodeSize {
   height: number;
 }
 
-function buildBezierPath(
+interface EdgeGeometry {
+  path: string;
+  vertices: Array<{ x: number; y: number }>;
+  midpoint: { x: number; y: number };
+}
+
+function buildEdgeGeometry(
   sx: number,
   sy: number,
   tx: number,
   ty: number
-): string {
-  const dx = Math.abs(tx - sx);
-  const offset = Math.max(60, Math.min(180, dx * 0.5));
-  return `M ${sx} ${sy} C ${sx + offset} ${sy}, ${tx - offset} ${ty}, ${tx} ${ty}`;
+): EdgeGeometry {
+  const dx = tx - sx;
+  const dy = ty - sy;
+  const absDy = Math.abs(dy);
+  const dirY = dy >= 0 ? 1 : -1;
+
+  // Straight line when nearly aligned horizontally
+  if (dx >= 0 && absDy < 2) {
+    return {
+      path: `M ${sx} ${sy} L ${tx} ${ty}`,
+      vertices: [],
+      midpoint: { x: (sx + tx) / 2, y: (sy + ty) / 2 },
+    };
+  }
+
+  // Forward connection: crisp 2-vertex path with subtle rounded corners
+  if (dx >= 24) {
+    const midX = (sx + tx) / 2;
+    const r = Math.min(10, absDy / 2, dx / 4);
+    const path = [
+      `M ${sx} ${sy}`,
+      `L ${midX - r} ${sy}`,
+      `Q ${midX} ${sy}, ${midX} ${sy + dirY * r}`,
+      `L ${midX} ${ty - dirY * r}`,
+      `Q ${midX} ${ty}, ${midX + r} ${ty}`,
+      `L ${tx} ${ty}`,
+    ].join(" ");
+    return {
+      path,
+      vertices: [
+        { x: midX, y: sy },
+        { x: midX, y: ty },
+      ],
+      midpoint: { x: midX, y: (sy + ty) / 2 },
+    };
+  }
+
+  // Reverse / tight connection: clean stub-out with 2 vertical bend levels
+  const stub = 28;
+  const leftX = Math.min(sx, tx) - stub;
+  const rightX = Math.max(sx, tx) + stub;
+  const midY = absDy < 40 ? sy - 72 : (sy + ty) / 2;
+  const r = Math.min(10, Math.abs(midY - sy) / 2, Math.abs(ty - midY) / 2, stub / 2);
+  const dir1 = midY >= sy ? 1 : -1;
+  const dir2 = ty >= midY ? 1 : -1;
+
+  const path = [
+    `M ${sx} ${sy}`,
+    `L ${rightX - r} ${sy}`,
+    `Q ${rightX} ${sy}, ${rightX} ${sy + dir1 * r}`,
+    `L ${rightX} ${midY - dir1 * r}`,
+    `Q ${rightX} ${midY}, ${rightX - r} ${midY}`,
+    `L ${leftX + r} ${midY}`,
+    `Q ${leftX} ${midY}, ${leftX} ${midY + dir2 * r}`,
+    `L ${leftX} ${ty - dir2 * r}`,
+    `Q ${leftX} ${ty}, ${leftX + r} ${ty}`,
+    `L ${tx} ${ty}`,
+  ].join(" ");
+
+  return {
+    path,
+    vertices: [
+      { x: rightX, y: midY },
+      { x: leftX, y: midY },
+    ],
+    midpoint: { x: (leftX + rightX) / 2, y: midY },
+  };
 }
 
 export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
@@ -410,22 +479,19 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
     const s = getPortCoords(edge.source, "output");
     const t = getPortCoords(edge.target, "input");
     if (!s || !t) return null;
-    return {
-      x: (s.x + t.x) / 2,
-      y: (s.y + t.y) / 2,
-    };
+    return buildEdgeGeometry(s.x, s.y, t.x, t.y).midpoint;
   }, [selectedEdgeId, edges, getPortCoords]);
 
   const liveWirePath = useMemo(() => {
     if (!connectingFrom) return null;
     const start = getPortCoords(connectingFrom.sourceId, "output");
     if (!start) return null;
-    return buildBezierPath(
+    return buildEdgeGeometry(
       start.x,
       start.y,
       connectingFrom.cursorX,
       connectingFrom.cursorY
-    );
+    ).path;
   }, [connectingFrom, getPortCoords]);
 
   return (
@@ -515,7 +581,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
             const t = getPortCoords(edge.target, "input");
             if (!s || !t) return null;
 
-            const path = buildBezierPath(s.x, s.y, t.x, t.y);
+            const { path, vertices } = buildEdgeGeometry(s.x, s.y, t.x, t.y);
             const isSelected = selectedEdgeId === edge.id;
             const sourceStatus = runStates[edge.source]?.status;
             const targetStatus = runStates[edge.target]?.status;
@@ -559,9 +625,23 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                   fill="none"
                   stroke={stroke}
                   strokeWidth={isSelected || isFlowing ? 2.5 : 2}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
                   markerEnd={marker}
                   className={isFlowing ? "animate-edge-flow" : ""}
                 />
+                {isSelected &&
+                  vertices.map((v, vIdx) => (
+                    <circle
+                      key={vIdx}
+                      cx={v.x}
+                      cy={v.y}
+                      r={3.5}
+                      fill={isDark ? "#0F172A" : "#FFFFFF"}
+                      stroke="#2563EB"
+                      strokeWidth={2}
+                    />
+                  ))}
               </g>
             );
           })}
@@ -599,23 +679,38 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
 
         {/* Nodes Layer */}
         {nodes.map((node) => {
-          const cfg = resolveNodeProviderConfig(node, workflow);
-          const providerLabel =
-            cfg.provider === "gemini"
-              ? "Gemini"
-              : cfg.provider === "groq"
-                ? "Groq"
-                : "LiteLLM";
-          const shortModel = cfg.model.includes("/")
-            ? cfg.model.split("/").slice(1).join("/")
-            : cfg.model;
+          let resolvedModelLabel = "";
+          if (node.type === "decision") {
+            const engine = node.data.decisionEngine ?? "gemini-decision-2";
+            const engineLabel =
+              engine === "gemini-decision-2"
+                ? "Gemini Decision 2"
+                : engine === "gemini-decision-1"
+                  ? "Gemini Decision 1"
+                  : engine === "jev"
+                    ? "Jev"
+                    : "Laya";
+            resolvedModelLabel = engineLabel;
+          } else {
+            const cfg = resolveNodeProviderConfig(node, workflow);
+            const providerLabel =
+              cfg.provider === "gemini"
+                ? "Gemini"
+                : cfg.provider === "groq"
+                  ? "Groq"
+                  : "LiteLLM";
+            const shortModel = cfg.model.includes("/")
+              ? cfg.model.split("/").slice(1).join("/")
+              : cfg.model;
+            resolvedModelLabel = `${providerLabel} · ${shortModel}`;
+          }
           return (
             <NodeCard
               key={node.id}
               node={node}
               selected={selectedNodeId === node.id}
               runState={runStates[node.id]}
-              resolvedModelLabel={`${providerLabel} · ${shortModel}`}
+              resolvedModelLabel={resolvedModelLabel}
               isConnectingTarget={hoverTargetNodeId === node.id}
               onSelect={(id) => {
                 onSelectEdge(null);

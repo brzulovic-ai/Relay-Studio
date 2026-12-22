@@ -23,13 +23,22 @@ export interface ProviderHealth {
   gemini: boolean;
   groq: boolean;
   litellm: boolean;
+  jev?: boolean;
+  laya?: boolean;
   litellmDefaultUrl?: string;
+  jevDefaultUrl?: string;
+  layaDefaultUrl?: string;
   apiProxyAvailable?: boolean;
 }
 
 export interface ProviderTokens {
   groq: string;
   litellm: string;
+}
+
+export interface DecisionTokens {
+  jev: string;
+  laya: string;
 }
 
 interface ProviderConfigSectionProps {

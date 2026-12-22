@@ -280,3 +280,211 @@ export async function executeOpenAICompatibleDirect({
       `${providerLabel} completed execution without text output.`,
   };
 }
+
+export async function executeDecisionDirect({
+  engine,
+  endpoint,
+  threshold,
+  questions,
+  inputText,
+  bearerToken,
+  signal,
+  proxyStatus,
+}: {
+  engine: "gemini-decision-2" | "gemini-decision-1" | "jev" | "laya";
+  endpoint?: string;
+  threshold: number;
+  questions: Array<{
+    key: string;
+    type: "noul" | "choice" | "score";
+    instructions: string;
+    trueDescription?: string;
+    falseDescription?: string;
+    options?: Record<string, string>;
+    levels?: string[];
+  }>;
+  inputText: string;
+  bearerToken?: string;
+  signal: AbortSignal;
+  proxyStatus: number;
+}): Promise<{
+  ok: boolean;
+  output?: string;
+  error?: string;
+  decisionResults?: import("../types/workflow").DecisionAnswerResult[];
+}> {
+  if (engine === "gemini-decision-2" || engine === "gemini-decision-1") {
+    return {
+      ok: false,
+      error: `Execution proxy returned HTTP ${proxyStatus}. ${engine} requires the server backend (server.ts) with GEMINI_API_KEY configured.`,
+    };
+  }
+
+  const label = engine === "jev" ? "Jev (TypeSafe AI)" : "Laya";
+  const rawUrl = endpoint?.trim() || "";
+  if (!rawUrl) {
+    return {
+      ok: false,
+      error: `Enter a ${label} endpoint URL in the node Inspector to run directly.`,
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new Error("Invalid protocol");
+    }
+  } catch {
+    return {
+      ok: false,
+      error: `Invalid ${label} endpoint URL. Provide a valid http:// or https:// URL.`,
+    };
+  }
+
+  const cleanToken = (bearerToken ?? "")
+    .trim()
+    .replace(/^Bearer\s+/i, "")
+    .trim();
+
+  if (engine === "jev" && !cleanToken) {
+    return {
+      ok: false,
+      error: "Jev requires a Bearer API key in the node Inspector to run directly.",
+    };
+  }
+
+  const apiQuestions: Record<string, Record<string, unknown>> = {};
+  for (const q of questions) {
+    if (q.type === "noul") {
+      apiQuestions[q.key] = {
+        type: "noul",
+        instructions: q.instructions,
+        ...(q.trueDescription || q.falseDescription
+          ? {
+              criteria: {
+                true_description: q.trueDescription ?? "",
+                false_description: q.falseDescription ?? "",
+              },
+            }
+          : {}),
+      };
+    } else if (q.type === "choice") {
+      apiQuestions[q.key] = {
+        type: "choice",
+        instructions: q.instructions,
+        criteria: q.options ?? {},
+      };
+    } else {
+      apiQuestions[q.key] = {
+        type: "score",
+        instructions: q.instructions,
+        criteria: (q.levels ?? []).filter(Boolean),
+      };
+    }
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (cleanToken) headers.Authorization = `Bearer ${cleanToken}`;
+
+  const resp = await fetch(parsed.toString(), {
+    method: "POST",
+    headers,
+    signal,
+    body: JSON.stringify({
+      model: engine,
+      input: inputText,
+      questions: apiQuestions,
+      threshold,
+    }),
+  });
+
+  const text = await resp.text();
+  let parsedBody: Record<string, unknown> = {};
+  try {
+    parsedBody = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    parsedBody = {};
+  }
+
+  if (!resp.ok) {
+    return {
+      ok: false,
+      error:
+        (typeof parsedBody.error === "string" && parsedBody.error) ||
+        text.slice(0, 200) ||
+        `${label} direct request failed with HTTP ${resp.status}`,
+    };
+  }
+
+  const rawAnswers =
+    parsedBody.answers &&
+    typeof parsedBody.answers === "object" &&
+    !Array.isArray(parsedBody.answers)
+      ? (parsedBody.answers as Record<string, Record<string, unknown>>)
+      : undefined;
+
+  const results: import("../types/workflow").DecisionAnswerResult[] = [];
+  if (rawAnswers) {
+    for (const q of questions) {
+      const ans = rawAnswers[q.key];
+      if (!ans || typeof ans !== "object") continue;
+      const confidence =
+        typeof ans.confidence === "number" ? ans.confidence : undefined;
+      const noul = typeof ans.noul === "number" ? ans.noul : undefined;
+      const choice = typeof ans.choice === "string" ? ans.choice : undefined;
+      const score = typeof ans.score === "number" ? ans.score : undefined;
+      const probabilities =
+        ans.probabilities && typeof ans.probabilities === "object"
+          ? (ans.probabilities as Record<string, number>)
+          : undefined;
+      const legend =
+        ans.legend && typeof ans.legend === "object"
+          ? (ans.legend as Record<string, string>)
+          : undefined;
+      const passesThreshold =
+        q.type === "noul" && noul !== undefined
+          ? (confidence ?? Math.max(noul, 1 - noul)) >= threshold
+          : (confidence ?? 0) >= threshold;
+      results.push({
+        key: q.key,
+        type: q.type,
+        instructions: q.instructions,
+        confidence,
+        noul,
+        choice,
+        score,
+        probabilities,
+        legend,
+        passesThreshold,
+      });
+    }
+  }
+
+  const summary =
+    results.length > 0
+      ? [
+          `DECISION SUMMARY (${engine} · threshold ${Math.round(threshold * 100)}%)`,
+          "",
+          ...results.map((r) => {
+            const st = r.passesThreshold ? "PASS" : "REVIEW";
+            if (r.type === "noul") {
+              return `- ${r.key} [noul] -> P(yes)=${typeof r.noul === "number" ? `${(r.noul * 100).toFixed(1)}%` : "n/a"} [${st}]`;
+            }
+            if (r.type === "choice") {
+              return `- ${r.key} [choice] -> ${r.choice ?? "none"} [${st}]`;
+            }
+            return `- ${r.key} [score] -> ${typeof r.score === "number" ? r.score.toFixed(2) : "n/a"} [${st}]`;
+          }),
+        ].join("\n")
+      : text || `${label} completed.`;
+
+  return {
+    ok: true,
+    output: summary,
+    decisionResults: results,
+  };
+}
+

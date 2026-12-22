@@ -10,6 +10,7 @@ import {
   PanelLeftClose,
   PlaySquare,
   Plus,
+  Scale,
   Search,
   X,
 } from "lucide-react";
@@ -26,10 +27,12 @@ const ICONS: Record<NodeType, React.ComponentType<{ className?: string }>> = {
   agent: Bot,
   task: ClipboardList,
   gate: GitBranch,
+  decision: Scale,
   output: FileOutput,
 };
 
 const DOMAIN_ORDER = [
+  "Decision Models (System 1)",
   "Research & Strategy",
   "Engineering & Security",
   "Product & Growth",

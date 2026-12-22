@@ -63,6 +63,14 @@ function buildSystemPrompt(node: WorkflowNode, crewGoal: string): string {
       "Start with DECISION: PASS or DECISION: REVISE followed by a concise rationale.",
     ].join("\n");
   }
+  if (node.type === "decision") {
+    const engine = node.data.decisionEngine ?? "gemini-decision-2";
+    const threshold = Math.round((node.data.decisionThreshold ?? 0.7) * 100);
+    return [
+      `System 1 Decision Model (${engine}, confidence threshold ${threshold}%).`,
+      "Return calibrated probabilities (noul / choice / score) without free-form prose.",
+    ].join("\n");
+  }
   return [
     `Synthesize the final deliverable "${node.data.title}".`,
     node.data.expectedOutput
@@ -79,6 +87,18 @@ function buildUserPrompt(node: WorkflowNode): string {
       `Evaluation Criteria:\n${node.data.branchCriteria || node.data.taskPrompt || "Check completeness, accuracy, and clarity."}`,
       "Content to Evaluate:\n{upstream_context}",
     ].join("\n\n");
+  }
+  if (node.type === "decision") {
+    const qs = (node.data.decisionQuestions ?? [])
+      .map((q) => `- ${q.key} [${q.type}]: ${q.instructions}`)
+      .join("\n");
+    return [
+      `Decision Questions:\n${qs || "(No questions configured)"}`,
+      node.data.taskPrompt ? `Additional Context:\n${node.data.taskPrompt}` : "",
+      "Input to Evaluate:\n{upstream_context}",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
   }
   if (node.type === "output") {
     return [
@@ -297,7 +317,31 @@ export function generateLangFlowJson(workflow: Workflow): string {
           display_name: "Model Name",
         },
       };
-    } else {
+      } else if (node.type === "decision") {
+        componentType = "DecisionModel";
+        template = {
+          decision_engine: {
+            type: "str",
+            value: node.data.decisionEngine ?? "gemini-decision-2",
+            display_name: "Decision Engine",
+          },
+          decision_endpoint: {
+            type: "str",
+            value: node.data.decisionEndpoint ?? "",
+            display_name: "Endpoint URL",
+          },
+          confidence_threshold: {
+            type: "float",
+            value: node.data.decisionThreshold ?? 0.7,
+            display_name: "Confidence Threshold",
+          },
+          questions_json: {
+            type: "str",
+            value: JSON.stringify(node.data.decisionQuestions ?? [], null, 2),
+            display_name: "Decision Questions",
+          },
+        };
+      } else {
       componentType =
         cfg.provider === "groq"
           ? "GroqModel"

@@ -27,7 +27,12 @@ import type {
 } from "../types/workflow";
 import { resolveNodeProviderConfig } from "../utils/workflowEngine";
 import {
+  DecisionConfigSection,
+  DecisionResultsView,
+} from "./DecisionConfigSection";
+import {
   ProviderConfigSection,
+  type DecisionTokens,
   type ProviderHealth,
   type ProviderTokens,
 } from "./ProviderConfigSection";
@@ -39,8 +44,10 @@ interface NodeInspectorProps {
   hasAnyRunResults: boolean;
   providerHealth?: ProviderHealth;
   providerTokens?: ProviderTokens;
+  decisionTokens?: DecisionTokens;
   dynamicModels?: Partial<Record<"groq" | "litellm", ProviderModelOption[]>>;
   onTokenChange?: (provider: "groq" | "litellm", token: string) => void;
+  onDecisionTokenChange?: (engine: "jev" | "laya", token: string) => void;
   onModelsRefreshed?: (
     provider: "groq" | "litellm",
     models: ProviderModelOption[]
@@ -70,8 +77,10 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   hasAnyRunResults,
   providerHealth,
   providerTokens,
+  decisionTokens,
   dynamicModels,
   onTokenChange,
+  onDecisionTokenChange,
   onModelsRefreshed,
   onUpdateNode,
   onDeleteNode,
@@ -466,6 +475,14 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     </button>
                   )}
                 </div>
+                {runState.decisionResults && runState.decisionResults.length > 0 && (
+                  <div className="mb-3">
+                    <DecisionResultsView
+                      results={runState.decisionResults}
+                      threshold={runState.decisionThreshold}
+                    />
+                  </div>
+                )}
                 <div className="max-h-[460px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3.5 font-sans text-xs leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
                   {runState.output || "Running..."}
                 </div>
@@ -613,7 +630,18 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
               </div>
             )}
 
-            {selectedNode.type !== "input" && (
+            {selectedNode.type === "decision" && (
+              <DecisionConfigSection
+                nodeId={selectedNode.id}
+                data={selectedNode.data}
+                providerHealth={providerHealth}
+                decisionTokens={decisionTokens}
+                onDecisionTokenChange={onDecisionTokenChange}
+                onUpdate={(patch) => onUpdateNode(selectedNode.id, patch)}
+              />
+            )}
+
+            {selectedNode.type !== "input" && selectedNode.type !== "decision" && (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
