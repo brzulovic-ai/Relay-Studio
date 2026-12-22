@@ -317,6 +317,25 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
     },
   },
   {
+    id: "tpl-subworkflow",
+    type: "subworkflow",
+    label: "Sub-Workflow Call",
+    subtitle: "Invoke another workflow with variables",
+    category: "core",
+    defaultData: {
+      title: "Sub-Workflow",
+      subWorkflowId: "crew-market-brief",
+      subWorkflowName: "Product Launch Research Crew",
+      variableBindings: [
+        {
+          targetVar: "topic",
+          valueTemplate: "{{topic}}",
+        },
+      ],
+      outputVariableName: "sub_output",
+    },
+  },
+  {
     id: "tpl-output",
     type: "output",
     label: "Crew Output",
@@ -913,6 +932,8 @@ export const PALETTE_TEMPLATES: PaletteTemplate[] = [
 
 export const BLUEPRINT_CATEGORIES = [
   "All",
+  "Career & Job Search",
+  "Multi-Workflow",
   "Decision & Routing",
   "Product & GTM",
   "Engineering",
@@ -2793,6 +2814,957 @@ export const STARTER_WORKFLOWS: Workflow[] = [
       { id: "prr-e4", source: "prr-code", target: "prr-gate" },
       { id: "prr-e5", source: "prr-sec", target: "prr-gate" },
       { id: "prr-e6", source: "prr-gate", target: "prr-out" },
+    ],
+  },
+
+  // 17. Composite Multi-Workflow: End-to-End Product Launch Orchestrator
+  {
+    id: "crew-e2e-product-launch",
+    name: "End-to-End Product Launch Orchestrator",
+    description:
+      "Chains 4 full workflows via {{variables}}: parallel Market Research + Battlecard Kit feed PRD-to-Eng Spec, Pricing Strategy, and a Gemini Decision 2 launch gate.",
+    process: "sequential",
+    category: "Multi-Workflow",
+    tags: ["Multi-Workflow", "Variables", "Decision Model"],
+    crewGoal:
+      "Turn a raw product concept into a researched, spec'd, priced, and launch-gated executive dossier by orchestrating specialized crews.",
+    defaultProviderConfig: {
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      params: { ...DEFAULT_PROVIDER_CONFIG.params },
+    },
+    updatedAt: new Date().toISOString(),
+    nodes: [
+      {
+        id: "e2e-in",
+        type: "input",
+        position: { x: 80, y: 210 },
+        data: {
+          title: "Product Brief",
+          variableName: "product_brief",
+          inputValue:
+            "AI-assisted incident runbook copilot for mid-market SRE teams (40-300 engineers) that reads live metrics, proposes safe rollback steps, and requires human approval before execution.",
+        },
+      },
+      {
+        id: "e2e-research",
+        type: "subworkflow",
+        position: { x: 420, y: 80 },
+        data: {
+          title: "Run Market Research",
+          subWorkflowId: "crew-market-brief",
+          subWorkflowName: "Product Launch Research Crew",
+          variableBindings: [
+            { targetVar: "topic", valueTemplate: "{{product_brief}}" },
+          ],
+          outputVariableName: "market_brief",
+        },
+      },
+      {
+        id: "e2e-battlecard",
+        type: "subworkflow",
+        position: { x: 420, y: 340 },
+        data: {
+          title: "Run Battlecard Kit",
+          subWorkflowId: "crew-battlecard-sales",
+          subWorkflowName: "Competitive Battlecard & Sales Kit",
+          variableBindings: [
+            {
+              targetVar: "competitor_brief",
+              valueTemplate: "{{product_brief}}",
+            },
+          ],
+          outputVariableName: "sales_kit",
+        },
+      },
+      {
+        id: "e2e-prd",
+        type: "subworkflow",
+        position: { x: 760, y: 210 },
+        data: {
+          title: "Run PRD-to-Eng Spec",
+          subWorkflowId: "crew-prd-to-spec",
+          subWorkflowName: "PRD-to-Engineering Spec Pipeline",
+          variableBindings: [
+            {
+              targetVar: "feature_pitch",
+              valueTemplate:
+                "Product Brief:\n{{product_brief}}\n\nMarket Research:\n{{market_brief}}\n\nCompetitive Wedge:\n{{sales_kit}}",
+            },
+          ],
+          outputVariableName: "eng_spec",
+        },
+      },
+      {
+        id: "e2e-pricing",
+        type: "subworkflow",
+        position: { x: 1100, y: 210 },
+        data: {
+          title: "Run Pricing Strategy",
+          subWorkflowId: "crew-pricing-strategy",
+          subWorkflowName: "Unit Economics & Pricing Strategy Crew",
+          variableBindings: [
+            {
+              targetVar: "assumptions",
+              valueTemplate:
+                "Product Scope & Architecture:\n{{eng_spec}}\n\nMarket Context:\n{{market_brief}}",
+            },
+          ],
+          outputVariableName: "pricing_memo",
+        },
+      },
+      {
+        id: "e2e-decision",
+        type: "decision",
+        position: { x: 1440, y: 210 },
+        data: {
+          title: "Launch Readiness Gate",
+          decisionEngine: "gemini-decision-2",
+          decisionEndpoint: "",
+          decisionThreshold: 0.72,
+          decisionQuestions: [
+            {
+              key: "positioning_aligned",
+              type: "noul",
+              instructions:
+                "Do the market brief, engineering scope, and pricing tiers align coherently for the target buyer segment?",
+              trueDescription: "Consistent ICP, scope, and price anchor.",
+              falseDescription: "Contradictory positioning or misaligned pricing.",
+            },
+            {
+              key: "launch_recommendation",
+              type: "choice",
+              instructions: "Select the recommended launch readiness call.",
+              options: {
+                greenlight_beta: "Ready for controlled design-partner beta.",
+                greenlight_ga: "Ready for full general availability launch.",
+                revise_scope: "Needs scope, pricing, or positioning revisions first.",
+              },
+            },
+            {
+              key: "readiness_score",
+              type: "score",
+              instructions: "Score overall launch plan completeness.",
+              levels: [
+                "Incomplete draft",
+                "Major gaps remain",
+                "Solid with minor open items",
+                "Executive-ready launch plan",
+              ],
+            },
+          ],
+        },
+      },
+      {
+        id: "e2e-out",
+        type: "output",
+        position: { x: 1780, y: 210 },
+        data: {
+          title: "Master Launch Dossier",
+          taskPrompt:
+            "Assemble the unified executive launch dossier combining:\n- Research: {{market_brief}}\n- Competitive Kit: {{sales_kit}}\n- Engineering Spec: {{eng_spec}}\n- Pricing Strategy: {{pricing_memo}}\nLead with the Decision Gate verdict.",
+          expectedOutput:
+            "Executive Summary, Launch Verdict, Positioning & Sales Wedge, V1 Engineering Scope, Pricing Tiers, and 90-Day Milestones.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+        },
+      },
+    ],
+    edges: [
+      { id: "e2e-e1", source: "e2e-in", target: "e2e-research" },
+      { id: "e2e-e2", source: "e2e-in", target: "e2e-battlecard" },
+      { id: "e2e-e3", source: "e2e-research", target: "e2e-prd" },
+      { id: "e2e-e4", source: "e2e-battlecard", target: "e2e-prd" },
+      { id: "e2e-e5", source: "e2e-prd", target: "e2e-pricing" },
+      { id: "e2e-e6", source: "e2e-pricing", target: "e2e-decision" },
+      { id: "e2e-e7", source: "e2e-decision", target: "e2e-out" },
+    ],
+  },
+
+  // 18. Composite Multi-Workflow: Automated PR & Security Release Train
+  {
+    id: "crew-release-train-orchestrator",
+    name: "Automated PR & Security Release Train",
+    description:
+      "Fans out a release bundle into 3 parallel workflows (PR Risk Scorer, Security Audit, Architecture Review) before passing all variable outputs into a final Policy Guardrail workflow.",
+    process: "hierarchical",
+    category: "Multi-Workflow",
+    tags: ["Multi-Workflow", "Parallel", "Security"],
+    crewGoal:
+      "Gate high-stakes production releases across risk scoring, security, architecture, and policy verification crews.",
+    defaultProviderConfig: {
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      params: { ...DEFAULT_PROVIDER_CONFIG.params },
+    },
+    updatedAt: new Date().toISOString(),
+    nodes: [
+      {
+        id: "rel-in",
+        type: "input",
+        position: { x: 80, y: 240 },
+        data: {
+          title: "Release Bundle",
+          variableName: "release_bundle",
+          inputValue:
+            "Release v4.8: Adds multi-tenant webhook signing (HMAC-SHA256), migrates JWT session verification from HS256 to RS256 with dual-key rotation, introduces shared Redis rate-limiter, and runs Postgres migration 0051 dropping legacy api_keys_v1 index.",
+        },
+      },
+      {
+        id: "rel-pr",
+        type: "subworkflow",
+        position: { x: 420, y: 40 },
+        data: {
+          title: "Run PR Risk Scorer",
+          subWorkflowId: "crew-pr-risk-scorer",
+          subWorkflowName: "PR Risk Scorer & Adaptive Review (System 1 -> 2)",
+          variableBindings: [
+            { targetVar: "pr_diff", valueTemplate: "{{release_bundle}}" },
+          ],
+          outputVariableName: "pr_risk_report",
+        },
+      },
+      {
+        id: "rel-sec",
+        type: "subworkflow",
+        position: { x: 420, y: 240 },
+        data: {
+          title: "Run Security & Compliance",
+          subWorkflowId: "crew-security-audit",
+          subWorkflowName: "Security Threat Model & Compliance Audit",
+          variableBindings: [
+            { targetVar: "system_spec", valueTemplate: "{{release_bundle}}" },
+          ],
+          outputVariableName: "security_audit",
+        },
+      },
+      {
+        id: "rel-arch",
+        type: "subworkflow",
+        position: { x: 420, y: 440 },
+        data: {
+          title: "Run Architecture Audit",
+          subWorkflowId: "crew-arch-audit",
+          subWorkflowName: "Architecture & Risk Review",
+          variableBindings: [
+            { targetVar: "spec", valueTemplate: "{{release_bundle}}" },
+          ],
+          outputVariableName: "arch_review",
+        },
+      },
+      {
+        id: "rel-guard",
+        type: "subworkflow",
+        position: { x: 760, y: 240 },
+        data: {
+          title: "Run Policy Guardrail Flow",
+          subWorkflowId: "crew-safety-guardrail-decision2",
+          subWorkflowName: "Prompt Safety & Policy Guardrail (Gemini Decision 2)",
+          variableBindings: [
+            {
+              targetVar: "user_prompt",
+              valueTemplate:
+                "Release Summary:\n{{release_bundle}}\n\nPR Risk Findings:\n{{pr_risk_report}}\n\nSecurity Audit:\n{{security_audit}}\n\nArchitecture Review:\n{{arch_review}}",
+            },
+          ],
+          outputVariableName: "guardrail_verdict",
+        },
+      },
+      {
+        id: "rel-out",
+        type: "output",
+        position: { x: 1100, y: 240 },
+        data: {
+          title: "Release Go / No-Go Packet",
+          taskPrompt:
+            "Synthesize the final release decision report referencing:\n- PR Risk: {{pr_risk_report}}\n- Security: {{security_audit}}\n- Architecture: {{arch_review}}\n- Guardrail Check: {{guardrail_verdict}}\nOutput explicit GO / CONDITIONAL GO / NO-GO blockers, rollback triggers, and staged rollout steps.",
+          expectedOutput: "Executive Release Readiness & Go/No-Go Sign-Off Brief.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+        },
+      },
+    ],
+    edges: [
+      { id: "rel-e1", source: "rel-in", target: "rel-pr" },
+      { id: "rel-e2", source: "rel-in", target: "rel-sec" },
+      { id: "rel-e3", source: "rel-in", target: "rel-arch" },
+      { id: "rel-e4", source: "rel-pr", target: "rel-guard" },
+      { id: "rel-e5", source: "rel-sec", target: "rel-guard" },
+      { id: "rel-e6", source: "rel-arch", target: "rel-guard" },
+      { id: "rel-e7", source: "rel-guard", target: "rel-out" },
+    ],
+  },
+
+  // 19. Composite Multi-Workflow: Escalation -> Postmortem & Comms Loop
+  {
+    id: "crew-escalation-to-postmortem",
+    name: "Customer Escalation to Postmortem & Comms Loop",
+    description:
+      "Runs Due Diligence claim verification first, then fans out to Incident Postmortem + Customer Roadmap crews using chained {{variables}}, ending with an Editorial Comms draft.",
+    process: "sequential",
+    category: "Multi-Workflow",
+    tags: ["Multi-Workflow", "Variables", "Operations"],
+    crewGoal:
+      "Convert a high-severity customer escalation into verified facts, a blameless postmortem, roadmap commitments, and transparent external comms.",
+    defaultProviderConfig: {
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      params: { ...DEFAULT_PROVIDER_CONFIG.params },
+    },
+    updatedAt: new Date().toISOString(),
+    nodes: [
+      {
+        id: "esc-in",
+        type: "input",
+        position: { x: 80, y: 210 },
+        data: {
+          title: "Escalation Report",
+          variableName: "escalation_report",
+          inputValue:
+            "Enterprise customer (650 seats) escalated after a 26-minute EU webhook delivery stall following deploy #1182. Customer claims '99.99% SLA breached, 14,000 events permanently lost, and SOC 2 alerts delayed.' Initial ops notes show retries queued in DLQ and replayed cleanly after rollback at 15:14 UTC.",
+        },
+      },
+      {
+        id: "esc-dd",
+        type: "subworkflow",
+        position: { x: 420, y: 210 },
+        data: {
+          title: "Verify Claims (Due Diligence)",
+          subWorkflowId: "crew-due-diligence",
+          subWorkflowName: "Due Diligence & Fact-Check Desk",
+          variableBindings: [
+            { targetVar: "memo", valueTemplate: "{{escalation_report}}" },
+          ],
+          outputVariableName: "verified_claims",
+        },
+      },
+      {
+        id: "esc-post",
+        type: "subworkflow",
+        position: { x: 760, y: 80 },
+        data: {
+          title: "Run Postmortem Crew",
+          subWorkflowId: "crew-incident-postmortem",
+          subWorkflowName: "Incident Response & Postmortem Crew",
+          variableBindings: [
+            {
+              targetVar: "incident_notes",
+              valueTemplate:
+                "Verified Claims:\n{{verified_claims}}\n\nOriginal Escalation:\n{{escalation_report}}",
+            },
+          ],
+          outputVariableName: "postmortem_pkg",
+        },
+      },
+      {
+        id: "esc-road",
+        type: "subworkflow",
+        position: { x: 760, y: 340 },
+        data: {
+          title: "Extract Roadmap Signals",
+          subWorkflowId: "crew-customer-roadmap",
+          subWorkflowName: "Customer Discovery & Roadmap Crew",
+          variableBindings: [
+            {
+              targetVar: "transcripts",
+              valueTemplate:
+                "Escalation Summary:\n{{escalation_report}}\n\nVerified Findings:\n{{verified_claims}}",
+            },
+          ],
+          outputVariableName: "roadmap_signals",
+        },
+      },
+      {
+        id: "esc-comms",
+        type: "subworkflow",
+        position: { x: 1100, y: 210 },
+        data: {
+          title: "Draft External Reliability Post",
+          subWorkflowId: "crew-editorial-pipeline",
+          subWorkflowName: "Editorial Content Pipeline",
+          variableBindings: [
+            {
+              targetVar: "premise",
+              valueTemplate:
+                "Draft a transparent, calm customer reliability update based strictly on verified postmortem facts:\n{{postmortem_pkg}}\n\nReliability improvements scheduled on roadmap:\n{{roadmap_signals}}",
+            },
+          ],
+          outputVariableName: "comms_article",
+        },
+      },
+      {
+        id: "esc-out",
+        type: "output",
+        position: { x: 1440, y: 210 },
+        data: {
+          title: "Executive Escalation & Comms Kit",
+          taskPrompt:
+            "Compile the final leadership handoff uniting:\n- Verified Facts: {{verified_claims}}\n- Blameless Postmortem: {{postmortem_pkg}}\n- Roadmap Actions: {{roadmap_signals}}\n- External Update Draft: {{comms_article}}",
+          expectedOutput:
+            "Verified Fact Summary, Postmortem Link/Summary, Roadmap Commitments, and Ready-to-Send Customer Update.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+        },
+      },
+    ],
+    edges: [
+      { id: "esc-e1", source: "esc-in", target: "esc-dd" },
+      { id: "esc-e2", source: "esc-dd", target: "esc-post" },
+      { id: "esc-e3", source: "esc-dd", target: "esc-road" },
+      { id: "esc-e4", source: "esc-post", target: "esc-comms" },
+      { id: "esc-e5", source: "esc-road", target: "esc-comms" },
+      { id: "esc-e6", source: "esc-comms", target: "esc-out" },
+    ],
+  },
+
+  // 20. Career: QA/DevOps Job Match & Tailored Application Kit
+  {
+    id: "crew-qa-devops-job-matcher",
+    name: "QA / DevOps Job Match & Application Kit",
+    description:
+      "Scores job fit with Gemini Decision 2, tailors ATS resume bullets and a concise hiring-manager note in parallel, and gates against invented claims.",
+    process: "sequential",
+    category: "Career & Job Search",
+    tags: ["QA / DevOps", "Resume", "Decision Model"],
+    crewGoal:
+      "Quickly decide whether to pursue a QA/DevOps role and produce a sharp, honest, keyword-aligned application kit.",
+    defaultProviderConfig: {
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      params: { ...DEFAULT_PROVIDER_CONFIG.params },
+    },
+    updatedAt: new Date().toISOString(),
+    nodes: [
+      {
+        id: "jm-in",
+        type: "input",
+        position: { x: 80, y: 210 },
+        data: {
+          title: "Job Posting & My Profile",
+          variableName: "job_and_profile",
+          inputValue:
+            "JOB POSTING: Senior QA / DevOps Engineer (Full-time or B2B Contract, Remote EU). Stack: Playwright, pytest, GitHub Actions, Docker, Kubernetes, Terraform, Prometheus/Grafana. Responsibilities: cut E2E flake rate, own CI/CD release gates, automate preview environments, improve deployment frequency.\n\nMY PROFILE: Replace this with your real CV summary, years of experience, tools, key projects, and quantified wins.",
+        },
+      },
+      {
+        id: "jm-dec",
+        type: "decision",
+        position: { x: 420, y: 210 },
+        data: {
+          title: "Role Fit Scorer",
+          decisionEngine: "gemini-decision-2",
+          decisionEndpoint: "",
+          decisionThreshold: 0.7,
+          decisionQuestions: [
+            {
+              key: "strong_fit",
+              type: "noul",
+              instructions:
+                "Does the candidate's profile reasonably match the core QA/DevOps requirements in this posting?",
+              trueDescription:
+                "Core test automation and CI/CD/cloud skills overlap clearly.",
+              falseDescription: "Missing most mandatory skills or wrong seniority/domain.",
+            },
+            {
+              key: "engagement_path",
+              type: "choice",
+              instructions: "What is the best application angle for this posting?",
+              options: {
+                full_time: "Lead with long-term ownership, quality culture, and mentoring.",
+                freelance_contract: "Lead with fast audit/delivery milestones and low ramp-up.",
+                skip_or_clarify: "Major gap or unclear scope; clarify before investing time.",
+              },
+            },
+            {
+              key: "priority_score",
+              type: "score",
+              instructions: "Rate how high-priority this opportunity is to apply to.",
+              levels: [
+                "Skip — poor fit",
+                "Low — partial match, stretch role",
+                "Good — solid overlap, worth tailoring",
+                "Top target — apply immediately",
+              ],
+            },
+          ],
+        },
+      },
+      {
+        id: "jm-ats",
+        type: "agent",
+        position: { x: 760, y: 80 },
+        data: {
+          title: "ATS Resume Tailor",
+          role: "Technical Recruiter & QA/DevOps Resume Editor",
+          goal: "Align the candidate's existing experience with the job's real technical keywords without fabricating anything.",
+          backstory:
+            "Reviewed thousands of SRE, DevOps, and SDET resumes for European tech companies and scale-ups.",
+          taskPrompt:
+            "Extract the top 10 must-have QA/DevOps keywords from the job description, flag any real gaps honestly, and rewrite 5 concise resume bullet points plus a 3-line summary grounded strictly in the provided profile (use [X%] placeholders where real numbers are missing).",
+          expectedOutput:
+            "Keyword Match Checklist, Gap List, Tailored Summary, and 5 Rewritten CV Bullets.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: ["fact_checker"],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "jm-cover",
+        type: "agent",
+        position: { x: 760, y: 340 },
+        data: {
+          title: "Outreach & Cover Note Writer",
+          role: "Engineering Hiring Advisor",
+          goal: "Write crisp, zero-fluff outreach that earns replies from busy hiring managers and recruiters.",
+          backstory:
+            "Specializes in concise engineering pitches focused on reliability, CI speed, and defect prevention.",
+          taskPrompt:
+            "Draft (1) a tight 140-word cover note tailored to the role's biggest pain points and (2) a 3-sentence LinkedIn message to the hiring manager or tech recruiter.",
+          expectedOutput: "Short Cover Note + LinkedIn Outreach Message.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: [],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "jm-gate",
+        type: "gate",
+        position: { x: 1100, y: 210 },
+        data: {
+          title: "Accuracy & Honesty Gate",
+          branchCriteria:
+            "Verify zero fabricated employers, certifications, tools, or fake metrics were introduced, and ensure tone is direct without generic AI buzzwords.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-3.5-flash-lite",
+        },
+      },
+      {
+        id: "jm-out",
+        type: "output",
+        position: { x: 1440, y: 210 },
+        data: {
+          title: "Application Ready Packet",
+          taskPrompt:
+            "Combine the calibrated fit score, keyword checklist, tailored CV summary/bullets, cover note, and LinkedIn DM into a clean copy-paste packet.",
+          expectedOutput: "Complete QA/DevOps Job Application Kit.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+        },
+      },
+    ],
+    edges: [
+      { id: "jm-e1", source: "jm-in", target: "jm-dec" },
+      { id: "jm-e2", source: "jm-dec", target: "jm-ats" },
+      { id: "jm-e3", source: "jm-dec", target: "jm-cover" },
+      { id: "jm-e4", source: "jm-ats", target: "jm-gate" },
+      { id: "jm-e5", source: "jm-cover", target: "jm-gate" },
+      { id: "jm-e6", source: "jm-gate", target: "jm-out" },
+    ],
+  },
+
+  // 21. Career: Freelance QA/DevOps Proposal & Rate Estimator
+  {
+    id: "crew-freelance-rfp-proposal",
+    name: "Freelance QA / DevOps Proposal & Rate Estimator",
+    description:
+      "Scores freelance client briefs for scope risk, generates a concrete QA/DevOps SOW and 3-tier pricing options in parallel, and outputs a ready-to-send bid.",
+    process: "sequential",
+    category: "Career & Job Search",
+    tags: ["Freelance", "Pricing", "Decision Model"],
+    crewGoal:
+      "Qualify freelance QA/DevOps leads accurately and turn vague briefs into well-scoped, profitable proposals.",
+    defaultProviderConfig: {
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      params: { ...DEFAULT_PROVIDER_CONFIG.params },
+    },
+    updatedAt: new Date().toISOString(),
+    nodes: [
+      {
+        id: "rfp-in",
+        type: "input",
+        position: { x: 80, y: 210 },
+        data: {
+          title: "Client Brief / RFP",
+          variableName: "client_rfp",
+          inputValue:
+            "Client: B2B SaaS startup (18 devs). Need: Migrate flaky Jenkins pipelines to GitHub Actions, set up Docker preview environments per PR, add automated Playwright smoke suite blocking bad merges, and configure basic staging alerts. Target start: next month. Budget: open to proposal (day-rate or fixed milestone).",
+        },
+      },
+      {
+        id: "rfp-dec",
+        type: "decision",
+        position: { x: 420, y: 210 },
+        data: {
+          title: "Lead & Scope Risk Scorer",
+          decisionEngine: "gemini-decision-2",
+          decisionEndpoint: "",
+          decisionThreshold: 0.7,
+          decisionQuestions: [
+            {
+              key: "worth_bidding",
+              type: "noul",
+              instructions:
+                "Is this freelance brief concrete enough and technically realistic to justify sending a tailored proposal?",
+              trueDescription: "Clear stack, real engineering problem, plausible scope.",
+              falseDescription: "Unrealistic budget/timeline or vague unpaid spec work.",
+            },
+            {
+              key: "pricing_model",
+              type: "choice",
+              instructions: "Which billing structure protects the freelancer best?",
+              options: {
+                fixed_milestone: "Well-bounded deliverables ideal for milestone pricing.",
+                hourly_tm: "Legacy migration with unknowns better billed T&M / day rate.",
+                monthly_retainer: "Ongoing reliability/QA ownership best suited to retainer.",
+              },
+            },
+            {
+              key: "scope_risk",
+              type: "score",
+              instructions: "Score scope-creep and hidden-legacy risk.",
+              levels: [
+                "Low — greenfield or well-documented",
+                "Moderate — minor unknown integrations",
+                "Elevated — flaky legacy CI or missing tests",
+                "High — undefined acceptance criteria / production risk",
+              ],
+            },
+          ],
+        },
+      },
+      {
+        id: "rfp-scope",
+        type: "agent",
+        position: { x: 760, y: 80 },
+        data: {
+          title: "QA / DevOps Scope Architect",
+          role: "Independent Principal QA & DevOps Consultant",
+          goal: "Define clear deliverables, acceptance criteria, and explicit out-of-scope boundaries.",
+          backstory:
+            "Protects fixed-price and day-rate engagements from scope creep with crisp milestone plans.",
+          taskPrompt:
+            "Break the client brief into phased milestones (Discovery Audit, Core Implementation, Hardening & Handover) with concrete deliverables, acceptance checks, client prerequisites, and 4 explicit out-of-scope exclusions.",
+          expectedOutput: "Structured Statement of Work (SOW) outline with exclusions.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: ["code_analysis"],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "rfp-price",
+        type: "agent",
+        position: { x: 760, y: 340 },
+        data: {
+          title: "Pricing & Margin Strategist",
+          role: "Freelance Consulting Pricing Advisor",
+          goal: "Frame value-based 3-tier quote options with realistic effort ranges and risk buffers.",
+          backstory:
+            "Helps senior DevOps and QA contractors move from low hourly bids to anchored, profitable proposals.",
+          taskPrompt:
+            "Estimate realistic engineering days per phase, recommend day-rate and fixed-fee ranges (EUR/USD) with a risk contingency buffer, and propose 3 clear client options: (1) Starter Audit, (2) Full Implementation, (3) Full + Monthly Retainer.",
+          expectedOutput: "Effort table, 3-tier pricing options, and payment terms.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: ["json_formatter"],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "rfp-writer",
+        type: "agent",
+        position: { x: 1100, y: 210 },
+        data: {
+          title: "Client Proposal Writer",
+          role: "Technical Consulting Partner",
+          goal: "Turn technical scope and pricing into a confident, client-friendly proposal email.",
+          backstory:
+            "Writes concise proposals focused on release safety, developer velocity, and fast ROI.",
+          taskPrompt:
+            "Combine the scope milestones and 3-tier pricing into a polished, concise client proposal with: Problem Understanding, Proposed Approach, Timeline & Options, Key Assumptions, and 5 smart discovery-call questions.",
+          expectedOutput: "Ready-to-send Freelance Proposal + Discovery Questions.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: [],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "rfp-out",
+        type: "output",
+        position: { x: 1440, y: 210 },
+        data: {
+          title: "Freelance Bid & SOW Packet",
+          taskPrompt:
+            "Format the final bid packet: Lead Verdict, Client Proposal Draft, SOW & Exclusions, Pricing Table, and Discovery Call Agenda.",
+          expectedOutput: "Complete Freelance QA/DevOps Bid & SOW Packet.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+        },
+      },
+    ],
+    edges: [
+      { id: "rfp-e1", source: "rfp-in", target: "rfp-dec" },
+      { id: "rfp-e2", source: "rfp-dec", target: "rfp-scope" },
+      { id: "rfp-e3", source: "rfp-dec", target: "rfp-price" },
+      { id: "rfp-e4", source: "rfp-scope", target: "rfp-writer" },
+      { id: "rfp-e5", source: "rfp-price", target: "rfp-writer" },
+      { id: "rfp-e6", source: "rfp-writer", target: "rfp-out" },
+    ],
+  },
+
+  // 22. Career: QA/DevOps Technical Interview & Scenario Drill
+  {
+    id: "crew-qa-devops-interview-prep",
+    name: "QA / DevOps Technical Interview Drill",
+    description:
+      "Generates targeted QA automation questions, live DevOps/SRE troubleshooting scenarios, and STAR behavioral answers in parallel from the target job description.",
+    process: "sequential",
+    category: "Career & Job Search",
+    tags: ["Interview Prep", "Parallel", "QA / DevOps"],
+    crewGoal:
+      "Prepare crisp, senior-level technical and behavioral answers tailored to the exact company and stack.",
+    defaultProviderConfig: {
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      params: { ...DEFAULT_PROVIDER_CONFIG.params },
+    },
+    updatedAt: new Date().toISOString(),
+    nodes: [
+      {
+        id: "int-in",
+        type: "input",
+        position: { x: 80, y: 240 },
+        data: {
+          title: "Interview Brief",
+          variableName: "interview_brief",
+          inputValue:
+            "Stage: Technical Panel (60 min) for Senior QA/DevOps Engineer at a fintech SaaS company.\nStack: Playwright, Postman/Contract Tests, GitLab CI, Terraform, AWS EKS (Kubernetes), Datadog.\nMy focus: Replace with 2-3 real achievements you want to highlight.",
+        },
+      },
+      {
+        id: "int-qa",
+        type: "agent",
+        position: { x: 420, y: 40 },
+        data: {
+          title: "QA Automation Interviewer",
+          role: "Principal SDET & Quality Architect",
+          goal: "Surface realistic test strategy, flakiness, and CI quality-gate interview questions.",
+          backstory:
+            "Interviews senior QA automation engineers on scalable test pyramids and release confidence.",
+          taskPrompt:
+            "Generate 5 tough QA/SDET questions tailored to the stack (e.g., flaky E2E isolation, contract testing, synthetic monitoring, test data seeding, merge-queue speed) with concise strong-hire answer outlines and red flags to avoid.",
+          expectedOutput: "5 QA Technical Q&As with answer rubrics.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: ["code_analysis"],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "int-devops",
+        type: "agent",
+        position: { x: 420, y: 240 },
+        data: {
+          title: "DevOps & SRE Scenario Coach",
+          role: "Staff Platform & SRE Engineer",
+          goal: "Simulate practical infrastructure debugging and deployment-safety scenarios.",
+          backstory:
+            "Runs live troubleshooting rounds on Kubernetes, Terraform state drift, CI secrets, and rollbacks.",
+          taskPrompt:
+            "Create 4 hands-on DevOps/SRE troubleshooting scenarios matching the stack (e.g., CrashLoopBackOff post-deploy, Terraform drift/locking, slow CI build caching, zero-downtime migration rollback) with structured diagnostic checklists.",
+          expectedOutput: "4 DevOps Troubleshooting Scenarios + Diagnostic Playbooks.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: ["code_analysis"],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "int-star",
+        type: "agent",
+        position: { x: 420, y: 440 },
+        data: {
+          title: "Behavioral & STAR Coach",
+          role: "Engineering Leadership Interview Coach",
+          goal: "Shape concise 90-second stories demonstrating ownership, influence, and calm execution.",
+          backstory:
+            "Coaches senior engineers and freelancers on communicating ROI without sounding defensive.",
+          taskPrompt:
+            "Propose 4 high-signal behavioral questions common for QA/DevOps roles (flaky test culture clash, production outage, pushing back on risky release, cost/speed trade-off) with STAR framing prompts and smart questions to ask the interviewer.",
+          expectedOutput: "4 STAR Story Blueprints + 5 Sharp Questions for the Panel.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: [],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "int-gate",
+        type: "gate",
+        position: { x: 760, y: 240 },
+        data: {
+          title: "Readiness Quality Gate",
+          branchCriteria:
+            "Check that answers match senior QA/DevOps depth, stay concise for a 60-minute call, and highlight trade-offs rather than textbook slogans.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-3.5-flash-lite",
+        },
+      },
+      {
+        id: "int-out",
+        type: "output",
+        position: { x: 1100, y: 240 },
+        data: {
+          title: "Interview Cheat Sheet",
+          taskPrompt:
+            "Synthesize a crisp 1-page interview prep sheet combining top QA Q&As, DevOps debugging checklists, STAR frames, and panel questions.",
+          expectedOutput: "Scannable QA/DevOps Interview Cheat Sheet.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+        },
+      },
+    ],
+    edges: [
+      { id: "int-e1", source: "int-in", target: "int-qa" },
+      { id: "int-e2", source: "int-in", target: "int-devops" },
+      { id: "int-e3", source: "int-in", target: "int-star" },
+      { id: "int-e4", source: "int-qa", target: "int-gate" },
+      { id: "int-e5", source: "int-devops", target: "int-gate" },
+      { id: "int-e6", source: "int-star", target: "int-gate" },
+      { id: "int-e7", source: "int-gate", target: "int-out" },
+    ],
+  },
+
+  // 23. Career: QA/DevOps Portfolio & Case Study Builder
+  {
+    id: "crew-qa-devops-portfolio-audit",
+    name: "QA / DevOps Portfolio & Case Study Builder",
+    description:
+      "Turns raw project or repo notes into a quantified case study, GitHub README highlights, and optimized LinkedIn/freelance profile copy.",
+    process: "sequential",
+    category: "Career & Job Search",
+    tags: ["Portfolio", "LinkedIn", "Freelance"],
+    crewGoal:
+      "Show concrete QA & DevOps business impact so recruiters and freelance clients immediately trust your expertise.",
+    defaultProviderConfig: {
+      provider: "gemini",
+      model: "gemini-4-hydrogen",
+      params: { ...DEFAULT_PROVIDER_CONFIG.params },
+    },
+    updatedAt: new Date().toISOString(),
+    nodes: [
+      {
+        id: "pf-in",
+        type: "input",
+        position: { x: 80, y: 210 },
+        data: {
+          title: "Project / Repo Notes",
+          variableName: "project_notes",
+          inputValue:
+            "Project: Built a Playwright E2E + API smoke suite running sharded in GitHub Actions with Docker ephemeral DBs, Terraform staging module, and Slack failure alerts. Cut manual release regression checks from hours to minutes and surfaced real payment bugs before deploy. (Swap in your real repo/project notes and metrics.)",
+        },
+      },
+      {
+        id: "pf-case",
+        type: "agent",
+        position: { x: 420, y: 80 },
+        data: {
+          title: "DevOps Case Study Architect",
+          role: "Technical Portfolio Strategist",
+          goal: "Frame engineering work as clear Problem -> Architecture -> Execution -> Outcome case studies.",
+          backstory:
+            "Helps senior engineers convert dense repos into persuasive proof-of-work for CTOs and hiring leads.",
+          taskPrompt:
+            "Draft a structured portfolio case study (and short GitHub README section) highlighting architecture choices, CI/CD + IaC trade-offs, and measurable outcomes (use placeholders only where exact numbers aren't given).",
+          expectedOutput: "Case Study + GitHub README Showcase Block.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: ["code_analysis"],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "pf-critic",
+        type: "agent",
+        position: { x: 420, y: 340 },
+        data: {
+          title: "QA Proof & Metrics Critic",
+          role: "VP of Engineering & Buyer Critic",
+          goal: "Identify the exact metrics and artifacts that prove reliability rather than listing tools.",
+          backstory:
+            "Hires both full-time platform engineers and freelance QA auditors and ignores vague tool dumps.",
+          taskPrompt:
+            "Critique the project notes from a hiring manager and freelance client perspective. List the top 5 missing proof metrics (e.g., flake rate, lead time, MTTR, CI cost savings, escaped defects) and suggest quick diagrams or repo artifacts to add.",
+          expectedOutput: "Metrics Checklist + High-Impact Artifact Recommendations.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: ["fact_checker"],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "pf-prof",
+        type: "agent",
+        position: { x: 760, y: 210 },
+        data: {
+          title: "Profile & Positioning Optimizer",
+          role: "Executive Tech Career Brand Editor",
+          goal: "Position the candidate clearly for both full-time QA/DevOps roles and freelance contracts.",
+          backstory:
+            "Optimizes LinkedIn, Malt, Upwork, and personal site positioning for inbound engineering leads.",
+          taskPrompt:
+            "Create 3 sharp headline options (Full-Time, Freelance, Hybrid), a scannable About section leading with outcomes, and a featured post announcing this project to attract recruiters and clients.",
+          expectedOutput: "3 Headlines, About Pitch, and Launch Post Draft.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+          tools: [],
+          allowDelegation: false,
+        },
+      },
+      {
+        id: "pf-out",
+        type: "output",
+        position: { x: 1100, y: 210 },
+        data: {
+          title: "Portfolio & Profile Kit",
+          taskPrompt:
+            "Assemble the final ready-to-publish kit: Case Study, GitHub README block, Missing Metrics Checklist, Headlines, About Pitch, and LinkedIn Post.",
+          expectedOutput: "Complete QA/DevOps Portfolio & Profile Optimization Kit.",
+          useCrewDefault: true,
+          provider: "gemini",
+          model: "gemini-4-hydrogen",
+        },
+      },
+    ],
+    edges: [
+      { id: "pf-e1", source: "pf-in", target: "pf-case" },
+      { id: "pf-e2", source: "pf-in", target: "pf-critic" },
+      { id: "pf-e3", source: "pf-case", target: "pf-prof" },
+      { id: "pf-e4", source: "pf-critic", target: "pf-prof" },
+      { id: "pf-e5", source: "pf-prof", target: "pf-out" },
     ],
   },
 ];

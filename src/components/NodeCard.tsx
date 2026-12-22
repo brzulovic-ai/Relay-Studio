@@ -6,6 +6,7 @@ import {
   ClipboardList,
   FileOutput,
   GitBranch,
+  GitMerge,
   Loader2,
   PlaySquare,
   RotateCcw,
@@ -21,6 +22,7 @@ interface NodeCardProps {
   resolvedModelLabel?: string;
   isConnectingTarget: boolean;
   onSelect: (nodeId: string) => void;
+  onDoubleClick?: (nodeId: string) => void;
   onStartDrag: (e: React.PointerEvent, nodeId: string) => void;
   onStartConnect: (e: React.PointerEvent, nodeId: string) => void;
   onCompleteConnect: (nodeId: string) => void;
@@ -69,6 +71,12 @@ const NODE_TYPE_META: Record<
     iconBg: "bg-violet-50 dark:bg-violet-950/60",
     iconColor: "text-violet-600 dark:text-violet-400",
   },
+  subworkflow: {
+    label: "Sub-Workflow",
+    icon: GitMerge,
+    iconBg: "bg-teal-50 dark:bg-teal-950/60",
+    iconColor: "text-teal-600 dark:text-teal-400",
+  },
   output: {
     label: "Output",
     icon: FileOutput,
@@ -86,6 +94,7 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   resolvedModelLabel,
   isConnectingTarget,
   onSelect,
+  onDoubleClick,
   onStartDrag,
   onStartConnect,
   onCompleteConnect,
@@ -144,7 +153,20 @@ export const NodeCard: React.FC<NodeCardProps> = ({
               const keys = qs.map((q) => q.key).slice(0, 3).join(", ");
               return `${qs.length} ${qs.length === 1 ? "question" : "questions"} (${keys}${qs.length > 3 ? ", …" : ""}) · min ${thresholdPct}%`;
             })()
-          : node.data.role || node.data.taskPrompt || node.data.goal || "Configure node prompt";
+          : node.type === "subworkflow"
+            ? (() => {
+                const target = node.data.subWorkflowName || "Select target workflow";
+                const bindings = node.data.variableBindings ?? [];
+                const bindLabel =
+                  bindings.length > 0
+                    ? ` · ${bindings.map((b) => `{{${b.targetVar}}}`).slice(0, 2).join(", ")}${bindings.length > 2 ? ", …" : ""}`
+                    : "";
+                const outLabel = node.data.outputVariableName
+                  ? ` -> {{${node.data.outputVariableName}}}`
+                  : "";
+                return `${target}${bindLabel}${outLabel}`;
+              })()
+            : node.data.role || node.data.taskPrompt || node.data.goal || "Configure node prompt";
 
   const status = runState?.status ?? "idle";
 
@@ -168,6 +190,11 @@ export const NodeCard: React.FC<NodeCardProps> = ({
         e.stopPropagation();
         onSelect(node.id);
         onStartDrag(e, node.id);
+      }}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        onSelect(node.id);
+        onDoubleClick?.(node.id);
       }}
     >
       {/* Input Port (Left) */}

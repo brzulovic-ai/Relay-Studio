@@ -203,6 +203,15 @@ export default function App() {
     [workflows, activeWorkflowId]
   );
 
+  const allAvailableWorkflows = useMemo(() => {
+    const map = new Map<string, Workflow>();
+    for (const wf of workflows) map.set(wf.id, wf);
+    for (const wf of STARTER_WORKFLOWS) {
+      if (!map.has(wf.id)) map.set(wf.id, wf);
+    }
+    return Array.from(map.values());
+  }, [workflows]);
+
   const selectedNode = useMemo(
     () =>
       activeWorkflow.nodes.find((n) => n.id === selectedNodeId) ?? null,
@@ -369,65 +378,79 @@ export default function App() {
       outputsByNode,
       inputVariables,
       controller,
+      callStack = new Set([workflow.id]),
+      suppressUi = false,
     }: {
       node: WorkflowNode;
       workflow: Workflow;
       outputsByNode: Map<string, string>;
       inputVariables: Record<string, string>;
       controller: AbortController;
+      callStack?: Set<string>;
+      suppressUi?: boolean;
     }): Promise<{ ok: boolean; output?: string; error?: string }> => {
       const startedAt = Date.now();
-      const logId = `log-${node.id}-${startedAt}`;
+      const logId = `log-${node.id}-${startedAt}-${Math.random().toString(36).slice(2, 5)}`;
       const resolvedCfg = resolveNodeProviderConfig(node, workflow);
 
-      setRunStates((prev) => ({
-        ...prev,
-        [node.id]: {
+      if (!suppressUi) {
+        setRunStates((prev) => ({
+          ...prev,
+          [node.id]: {
+            status: "running",
+            provider: resolvedCfg.provider,
+            model: resolvedCfg.model,
+          },
+        }));
+
+        const pendingLog: ExecutionLogEntry = {
+          id: logId,
+          nodeId: node.id,
+          nodeTitle: node.data.title,
+          nodeType: node.type,
           status: "running",
+          startedAt,
           provider: resolvedCfg.provider,
           model: resolvedCfg.model,
-        },
-      }));
-
-      const pendingLog: ExecutionLogEntry = {
-        id: logId,
-        nodeId: node.id,
-        nodeTitle: node.data.title,
-        nodeType: node.type,
-        status: "running",
-        startedAt,
-        provider: resolvedCfg.provider,
-        model: resolvedCfg.model,
-      };
-      setExecutionLogs((prev) => [...prev, pendingLog]);
+        };
+        setExecutionLogs((prev) => [...prev, pendingLog]);
+      }
 
       if (node.type === "input") {
-        const val = node.data.inputValue || "(Empty input)";
+        const varKey = node.data.variableName || "topic";
+        const boundVal = inputVariables[varKey];
+        const val =
+          (typeof boundVal === "string" && boundVal.length > 0
+            ? boundVal
+            : node.data.inputValue) || "(Empty input)";
+        inputVariables[varKey] = val;
         outputsByNode.set(node.id, val);
         const finishedAt = Date.now();
         const durationMs = finishedAt - startedAt;
 
-        setRunStates((prev) => ({
-          ...prev,
-          [node.id]: {
-            status: "completed",
-            output: val,
-            durationMs,
-          },
-        }));
-        setExecutionLogs((prev) =>
-          prev.map((l) =>
-            l.id === logId
-              ? {
-                  ...l,
-                  status: "completed",
-                  finishedAt,
-                  durationMs,
-                  output: val,
-                }
-              : l
-          )
-        );
+        if (!suppressUi) {
+          setRunStates((prev) => ({
+            ...prev,
+            [node.id]: {
+              status: "completed",
+              output: val,
+              durationMs,
+            },
+          }));
+          setExecutionLogs((prev) =>
+            prev.map((l) =>
+              l.id === logId
+                ? {
+                    ...l,
+                    status: "completed",
+                    finishedAt,
+                    durationMs,
+                    output: val,
+                  }
+                : l
+            )
+          );
+        }
         return { ok: true, output: val };
       }
 
@@ -452,11 +475,185 @@ export default function App() {
         }
       }
 
-      // Interpolate {{variable}} tokens in taskPrompt if present
-      let resolvedPrompt = node.data.taskPrompt || "";
-      for (const [k, v] of Object.entries(inputVariables)) {
-        resolvedPrompt = resolvedPrompt.replaceAll(`{{${k}}}`, v);
+      const upstreamJoined = upstreamParts.join("\n\n");
+      const interpolate = (template?: string) => {
+        let out = template ?? "";
+        for (const [k, v] of Object.entries(inputVariables)) {
+          out = out.replaceAll(`{{${k}}}`, v);
+        }
+        out = out.replaceAll("{{upstream}}", upstreamJoined);
+        return out;
+      };
+
+      // Nested Sub-Workflow orchestration with variable passing
+      if (node.type === "subworkflow") {
+        const targetId = node.data.subWorkflowId;
+        const targetWf = allAvailableWorkflows.find((w) => w.id === targetId);
+        const failSub = (msg: string) => {
+          const finishedAt = Date.now();
+          const durationMs = finishedAt - startedAt;
+          if (!suppressUi) {
+            setRunStates((prev) => ({
+              ...prev,
+              [node.id]: {
+                status: "error",
+                error: msg,
+                durationMs,
+              },
+            }));
+            setExecutionLogs((prev) =>
+              prev.map((l) =>
+                l.id === logId
+                  ? { ...l, status: "error", finishedAt, durationMs, error: msg }
+                  : l
+              )
+            );
+          }
+          return { ok: false, error: msg };
+        };
+
+        if (!targetWf) {
+          return failSub(
+            `Sub-workflow "${node.data.subWorkflowName || targetId || "(unset)"}" was not found.`
+          );
+        }
+        if (callStack.has(targetWf.id)) {
+          return failSub(
+            `Circular sub-workflow call detected referencing "${targetWf.name}".`
+          );
+        }
+        if (callStack.size >= 4) {
+          return failSub(
+            `Sub-workflow nesting depth limit (4) exceeded at "${targetWf.name}".`
+          );
+        }
+
+        const { order: subOrder, hasCycle: subHasCycle } = getTopologicalOrder(
+          targetWf.nodes,
+          targetWf.edges
+        );
+        if (subHasCycle) {
+          return failSub(
+            `Target sub-workflow "${targetWf.name}" contains a cycle.`
+          );
+        }
+
+        const subVars: Record<string, string> = {};
+        const bindings = node.data.variableBindings ?? [];
+        if (bindings.length > 0) {
+          for (const b of bindings) {
+            if (!b.targetVar.trim()) continue;
+            subVars[b.targetVar.trim()] = interpolate(b.valueTemplate);
+          }
+        } else {
+          const firstInput = subOrder.find((n) => n.type === "input");
+          if (firstInput && upstreamJoined) {
+            subVars[firstInput.data.variableName || "topic"] = upstreamJoined;
+          }
+        }
+
+        const subOutputs = new Map<string, string>();
+        const subSteps: NonNullable<NodeRunState["subWorkflowSteps"]> = [];
+        const nextStack = new Set(callStack);
+        nextStack.add(targetWf.id);
+
+        for (const subNode of subOrder) {
+          if (controller.signal.aborted) {
+            return failSub("Sub-workflow aborted.");
+          }
+          const stepStart = Date.now();
+          const subRes = await executeSingleNode({
+            node: subNode,
+            workflow: targetWf,
+            outputsByNode: subOutputs,
+            inputVariables: subVars,
+            controller,
+            callStack: nextStack,
+            suppressUi: true,
+          });
+          subSteps.push({
+            nodeTitle: subNode.data.title,
+            nodeType: subNode.type,
+            status: subRes.ok ? "completed" : "error",
+            durationMs: Date.now() - stepStart,
+          });
+          if (!subRes.ok) {
+            const finishedAt = Date.now();
+            const durationMs = finishedAt - startedAt;
+            const errMsg = `${targetWf.name} → ${subNode.data.title}: ${subRes.error || "Failed."}`;
+            if (!suppressUi) {
+              setRunStates((prev) => ({
+                ...prev,
+                [node.id]: {
+                  status: "error",
+                  error: errMsg,
+                  durationMs,
+                  subWorkflowSteps: subSteps,
+                },
+              }));
+              setExecutionLogs((prev) =>
+                prev.map((l) =>
+                  l.id === logId
+                    ? { ...l, status: "error", finishedAt, durationMs, error: errMsg }
+                    : l
+                )
+              );
+            }
+            return { ok: false, error: errMsg };
+          }
+        }
+
+        const lastOutputNode = [...subOrder]
+          .reverse()
+          .find((n) => n.type === "output" && subOutputs.get(n.id));
+        const fallbackLast = [...subOrder]
+          .reverse()
+          .find((n) => subOutputs.get(n.id));
+        const finalSubOut =
+          (lastOutputNode && subOutputs.get(lastOutputNode.id)) ||
+          (fallbackLast && subOutputs.get(fallbackLast.id)) ||
+          "";
+
+        outputsByNode.set(node.id, finalSubOut);
+        if (node.data.outputVariableName?.trim()) {
+          inputVariables[node.data.outputVariableName.trim()] = finalSubOut;
+        }
+
+        const finishedAt = Date.now();
+        const durationMs = finishedAt - startedAt;
+        if (!suppressUi) {
+          setRunStates((prev) => ({
+            ...prev,
+            [node.id]: {
+              status: "completed",
+              output: finalSubOut,
+              durationMs,
+              model: targetWf.name,
+              subWorkflowSteps: subSteps,
+            },
+          }));
+          setExecutionLogs((prev) =>
+            prev.map((l) =>
+              l.id === logId
+                ? {
+                    ...l,
+                    status: "completed",
+                    finishedAt,
+                    durationMs,
+                    model: targetWf.name,
+                    output: finalSubOut,
+                  }
+                : l
+            )
+          );
+        }
+        return { ok: true, output: finalSubOut };
       }
+
+      // Interpolate {{variable}} tokens in prompt fields
+      const resolvedPrompt = interpolate(node.data.taskPrompt);
+      const resolvedCriteria = interpolate(node.data.branchCriteria);
+      const resolvedExpected = interpolate(node.data.expectedOutput);
 
       const isDecision = node.type === "decision";
       const decisionEngine: DecisionEngine =
@@ -492,11 +689,11 @@ export default function App() {
         goal: node.data.goal,
         backstory: node.data.backstory,
         taskPrompt: resolvedPrompt,
-        expectedOutput: node.data.expectedOutput,
+        expectedOutput: resolvedExpected,
         tools: node.data.tools ?? [],
-        branchCriteria: node.data.branchCriteria,
+        branchCriteria: resolvedCriteria,
         crewGoal: workflow.crewGoal,
-        upstreamContext: upstreamParts.join("\n\n"),
+        upstreamContext: upstreamJoined,
       };
 
       const decisionInputText = [
@@ -658,34 +855,36 @@ export default function App() {
       if (!ok || payload.error) {
         const errorMessage =
           payload.error || `Node failed with HTTP ${httpStatus}`;
-        setRunStates((prev) => ({
-          ...prev,
-          [node.id]: {
-            status: "error",
-            error: errorMessage,
-            durationMs,
-            provider: isDecision
-              ? isGeminiDecision
-                ? "gemini"
-                : undefined
-              : resolvedCfg.provider,
-            model: isDecision ? decisionEngine : resolvedCfg.model,
-            decisionEngine: isDecision ? decisionEngine : undefined,
-          },
-        }));
-        setExecutionLogs((prev) =>
-          prev.map((l) =>
-            l.id === logId
-              ? {
-                  ...l,
-                  status: "error",
-                  finishedAt,
-                  durationMs,
-                  error: errorMessage,
-                }
-              : l
-          )
-        );
+        if (!suppressUi) {
+          setRunStates((prev) => ({
+            ...prev,
+            [node.id]: {
+              status: "error",
+              error: errorMessage,
+              durationMs,
+              provider: isDecision
+                ? isGeminiDecision
+                  ? "gemini"
+                  : undefined
+                : resolvedCfg.provider,
+              model: isDecision ? decisionEngine : resolvedCfg.model,
+              decisionEngine: isDecision ? decisionEngine : undefined,
+            },
+          }));
+          setExecutionLogs((prev) =>
+            prev.map((l) =>
+              l.id === logId
+                ? {
+                    ...l,
+                    status: "error",
+                    finishedAt,
+                    durationMs,
+                    error: errorMessage,
+                  }
+                : l
+            )
+          );
+        }
         return { ok: false, error: errorMessage };
       }
 
@@ -699,38 +898,41 @@ export default function App() {
         ? payload.model || decisionEngine
         : payload.model || resolvedCfg.model;
 
-      setRunStates((prev) => ({
-        ...prev,
-        [node.id]: {
-          status: "completed",
-          output: outputText,
-          durationMs,
-          provider: finalProvider,
-          model: finalModel,
-          decisionEngine: payload.decisionEngine ?? (isDecision ? decisionEngine : undefined),
-          decisionThreshold:
-            payload.decisionThreshold ?? (isDecision ? decisionThreshold : undefined),
-          decisionResults: payload.decisionResults,
-        },
-      }));
-      setExecutionLogs((prev) =>
-        prev.map((l) =>
-          l.id === logId
-            ? {
-                ...l,
-                status: "completed",
-                finishedAt,
-                durationMs,
-                provider: finalProvider,
-                model: finalModel,
-                output: outputText,
-              }
-            : l
-        )
-      );
+      if (!suppressUi) {
+        setRunStates((prev) => ({
+          ...prev,
+          [node.id]: {
+            status: "completed",
+            output: outputText,
+            durationMs,
+            provider: finalProvider,
+            model: finalModel,
+            decisionEngine: payload.decisionEngine ?? (isDecision ? decisionEngine : undefined),
+            decisionThreshold:
+              payload.decisionThreshold ?? (isDecision ? decisionThreshold : undefined),
+            decisionResults: payload.decisionResults,
+          },
+        }));
+        setExecutionLogs((prev) =>
+          prev.map((l) =>
+            l.id === logId
+              ? {
+                  ...l,
+                  status: "completed",
+                  finishedAt,
+                  durationMs,
+                  provider: finalProvider,
+                  model: finalModel,
+                  output: outputText,
+                }
+              : l
+          )
+        );
+      }
       return { ok: true, output: outputText };
     },
     [
+      allAvailableWorkflows,
       decisionTokens,
       providerHealth.apiProxyAvailable,
       providerHealth.jevDefaultUrl,
@@ -1184,6 +1386,11 @@ export default function App() {
             onFontSizeChange={setFontSize}
             onToggleTheme={() => setIsDark((d) => !d)}
             onSelectNode={setSelectedNodeId}
+            onOpenInspector={(nodeId) => {
+              setSelectedEdgeId(null);
+              setSelectedNodeId(nodeId);
+              setShowInspector(true);
+            }}
             onSelectEdge={setSelectedEdgeId}
             onMoveNode={handleMoveNode}
             onDropTemplate={handleAddNodeAt}
@@ -1199,6 +1406,7 @@ export default function App() {
             <div className="absolute inset-y-0 right-0 z-40 h-full shadow-xl lg:static lg:z-auto lg:shadow-none">
               <NodeInspector
                 workflow={activeWorkflow}
+                availableWorkflows={allAvailableWorkflows}
                 selectedNode={selectedNode}
                 runState={selectedNode ? runStates[selectedNode.id] : undefined}
                 hasAnyRunResults={hasAnyRunResults}

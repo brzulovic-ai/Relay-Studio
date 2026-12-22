@@ -36,9 +36,11 @@ import {
   type ProviderHealth,
   type ProviderTokens,
 } from "./ProviderConfigSection";
+import { SubWorkflowConfigSection } from "./SubWorkflowConfigSection";
 
 interface NodeInspectorProps {
   workflow: Workflow;
+  availableWorkflows?: Workflow[];
   selectedNode: WorkflowNode | null;
   runState?: NodeRunState;
   hasAnyRunResults: boolean;
@@ -72,6 +74,7 @@ interface NodeInspectorProps {
 
 export const NodeInspector: React.FC<NodeInspectorProps> = ({
   workflow,
+  availableWorkflows = [],
   selectedNode,
   runState,
   hasAnyRunResults,
@@ -483,6 +486,35 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     />
                   </div>
                 )}
+                {runState.subWorkflowSteps &&
+                  runState.subWorkflowSteps.length > 0 && (
+                    <div className="mb-3 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-950">
+                      <div className="mb-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300">
+                        Sub-Workflow Trace · {runState.subWorkflowSteps.length} steps
+                      </div>
+                      <ul className="space-y-1.5 text-[11px]">
+                        {runState.subWorkflowSteps.map((step, i) => (
+                          <li
+                            key={i}
+                            className="flex items-center justify-between gap-2 text-slate-600 dark:text-slate-300"
+                          >
+                            <span className="truncate">
+                              <span className="font-mono text-slate-400">
+                                {i + 1}.
+                              </span>{" "}
+                              {step.nodeTitle}
+                            </span>
+                            <span className="shrink-0 font-mono tabular-nums text-slate-500">
+                              {step.status}
+                              {typeof step.durationMs === "number"
+                                ? ` · ${(step.durationMs / 1000).toFixed(1)}s`
+                                : ""}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
                 <div className="max-h-[460px] overflow-y-auto whitespace-pre-wrap rounded-lg border border-slate-200 bg-slate-50 p-3.5 font-sans text-xs leading-relaxed text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200">
                   {runState.output || "Running..."}
                 </div>
@@ -641,7 +673,34 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
               />
             )}
 
-            {selectedNode.type !== "input" && selectedNode.type !== "decision" && (
+            {selectedNode.type === "subworkflow" && (
+              <SubWorkflowConfigSection
+                nodeId={selectedNode.id}
+                currentWorkflowId={workflow.id}
+                data={selectedNode.data}
+                availableWorkflows={availableWorkflows}
+                availableVariables={Array.from(
+                  new Set([
+                    ...workflow.nodes
+                      .filter((n) => n.type === "input" && n.data.variableName)
+                      .map((n) => n.data.variableName!),
+                    ...workflow.nodes
+                      .filter(
+                        (n) =>
+                          n.type === "subworkflow" &&
+                          n.id !== selectedNode.id &&
+                          n.data.outputVariableName
+                      )
+                      .map((n) => n.data.outputVariableName!),
+                  ])
+                )}
+                onUpdate={(patch) => onUpdateNode(selectedNode.id, patch)}
+              />
+            )}
+
+            {selectedNode.type !== "input" &&
+              selectedNode.type !== "decision" &&
+              selectedNode.type !== "subworkflow" && (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 dark:border-slate-800 dark:bg-slate-950/60">
                 <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">

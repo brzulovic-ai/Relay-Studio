@@ -42,6 +42,7 @@ interface WorkflowCanvasProps {
   onFontSizeChange: (nextSize: number) => void;
   onToggleTheme: () => void;
   onSelectNode: (nodeId: string | null) => void;
+  onOpenInspector?: (nodeId: string) => void;
   onSelectEdge: (edgeId: string | null) => void;
   onMoveNode: (nodeId: string, position: { x: number; y: number }) => void;
   onDropTemplate: (
@@ -158,6 +159,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
   onFontSizeChange,
   onToggleTheme,
   onSelectNode,
+  onOpenInspector,
   onSelectEdge,
   onMoveNode,
   onDropTemplate,
@@ -691,6 +693,11 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                     ? "Jev"
                     : "Laya";
             resolvedModelLabel = engineLabel;
+          } else if (node.type === "subworkflow") {
+            const bindCount = node.data.variableBindings?.length ?? 0;
+            resolvedModelLabel = bindCount
+              ? `${bindCount} ${bindCount === 1 ? "var" : "vars"}`
+              : "Sub-flow";
           } else {
             const cfg = resolveNodeProviderConfig(node, workflow);
             const providerLabel =
@@ -716,6 +723,7 @@ export const WorkflowCanvas: React.FC<WorkflowCanvasProps> = ({
                 onSelectEdge(null);
                 onSelectNode(id);
               }}
+              onDoubleClick={onOpenInspector}
               onStartDrag={handleStartDragNode}
               onStartConnect={handleStartConnect}
               onCompleteConnect={handleCompleteConnect}

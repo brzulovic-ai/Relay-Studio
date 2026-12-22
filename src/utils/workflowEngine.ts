@@ -212,6 +212,7 @@ export function generateCrewCode(workflow: Workflow): {
       n.type === "agent" ||
       n.type === "gate" ||
       n.type === "decision" ||
+      n.type === "subworkflow" ||
       n.type === "output"
   );
   const inputNode = workflow.nodes.find((n) => n.type === "input");
@@ -247,8 +248,13 @@ export function generateCrewCode(workflow: Workflow): {
               t.type === "decision"
                 ? `Run System 1 decision engine (${t.data.decisionEngine ?? "gemini-decision-2"}) over upstream output for questions: ${(t.data.decisionQuestions ?? []).map((q) => q.key).join(", ") || "none"}.`
                 : "";
+            const subwfDesc =
+              t.type === "subworkflow"
+                ? `Invoke sub-workflow "${t.data.subWorkflowName || t.data.subWorkflowId || "target"}" with bindings: ${(t.data.variableBindings ?? []).map((b) => `${b.targetVar}=${b.valueTemplate}`).join(", ") || "upstream"}.`
+                : "";
             const desc = (
               decisionDesc ||
+              subwfDesc ||
               t.data.taskPrompt ||
               t.data.branchCriteria ||
               `Execute ${t.data.title} using {${inputVar}}`
@@ -256,7 +262,9 @@ export function generateCrewCode(workflow: Workflow): {
             const expected = (
               t.type === "decision"
                 ? "Calibrated probabilities (noul/choice/score) with confidence thresholds."
-                : t.data.expectedOutput || "Structured markdown response."
+                : t.type === "subworkflow"
+                  ? `Sub-workflow deliverable exported as {{${t.data.outputVariableName || "sub_output"}}}.`
+                  : t.data.expectedOutput || "Structured markdown response."
             ).replace(/"/g, '\\"');
             const agentRef =
               t.type === "agent"

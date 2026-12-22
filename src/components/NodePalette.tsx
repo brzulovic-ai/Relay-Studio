@@ -6,6 +6,7 @@ import {
   ClipboardList,
   FileOutput,
   GitBranch,
+  GitMerge,
   GripVertical,
   PanelLeftClose,
   PlaySquare,
@@ -28,6 +29,7 @@ const ICONS: Record<NodeType, React.ComponentType<{ className?: string }>> = {
   task: ClipboardList,
   gate: GitBranch,
   decision: Scale,
+  subworkflow: GitMerge,
   output: FileOutput,
 };
 

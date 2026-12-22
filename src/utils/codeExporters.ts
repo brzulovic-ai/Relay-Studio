@@ -71,6 +71,12 @@ function buildSystemPrompt(node: WorkflowNode, crewGoal: string): string {
       "Return calibrated probabilities (noul / choice / score) without free-form prose.",
     ].join("\n");
   }
+  if (node.type === "subworkflow") {
+    return [
+      `Sub-Workflow Call: "${node.data.subWorkflowName || node.data.subWorkflowId || "target"}"`,
+      `Exports output variable: {{${node.data.outputVariableName || "sub_output"}}}`,
+    ].join("\n");
+  }
   return [
     `Synthesize the final deliverable "${node.data.title}".`,
     node.data.expectedOutput
@@ -96,6 +102,18 @@ function buildUserPrompt(node: WorkflowNode): string {
       `Decision Questions:\n${qs || "(No questions configured)"}`,
       node.data.taskPrompt ? `Additional Context:\n${node.data.taskPrompt}` : "",
       "Input to Evaluate:\n{upstream_context}",
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+  }
+  if (node.type === "subworkflow") {
+    const binds = (node.data.variableBindings ?? [])
+      .map((b) => `- ${b.targetVar} = ${b.valueTemplate}`)
+      .join("\n");
+    return [
+      `Invoke sub-workflow "${node.data.subWorkflowName || node.data.subWorkflowId || "target"}".`,
+      binds ? `Variable Bindings:\n${binds}` : "",
+      "Upstream Context:\n{upstream_context}",
     ]
       .filter(Boolean)
       .join("\n\n");
@@ -339,6 +357,30 @@ export function generateLangFlowJson(workflow: Workflow): string {
             type: "str",
             value: JSON.stringify(node.data.decisionQuestions ?? [], null, 2),
             display_name: "Decision Questions",
+          },
+        };
+      } else if (node.type === "subworkflow") {
+        componentType = "RunFlow";
+        template = {
+          flow_id: {
+            type: "str",
+            value: node.data.subWorkflowId ?? "",
+            display_name: "Target Workflow ID",
+          },
+          flow_name: {
+            type: "str",
+            value: node.data.subWorkflowName ?? "",
+            display_name: "Target Workflow Name",
+          },
+          variable_bindings: {
+            type: "str",
+            value: JSON.stringify(node.data.variableBindings ?? [], null, 2),
+            display_name: "Variable Bindings",
+          },
+          output_variable: {
+            type: "str",
+            value: node.data.outputVariableName ?? "",
+            display_name: "Output Variable Name",
           },
         };
       } else {

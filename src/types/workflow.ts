@@ -1,4 +1,11 @@
-export type NodeType = "input" | "agent" | "task" | "gate" | "decision" | "output";
+export type NodeType =
+  | "input"
+  | "agent"
+  | "task"
+  | "gate"
+  | "decision"
+  | "subworkflow"
+  | "output";
 
 export type NodeStatus = "idle" | "queued" | "running" | "completed" | "error";
 
@@ -27,6 +34,11 @@ export interface DecisionAnswerResult {
   probabilities?: Record<string, number>;
   legend?: Record<string, string>;
   passesThreshold?: boolean;
+}
+
+export interface SubWorkflowBinding {
+  targetVar: string;
+  valueTemplate: string;
 }
 
 export type AgentTool =
@@ -74,6 +86,10 @@ export interface NodeData {
   decisionEndpoint?: string;
   decisionThreshold?: number;
   decisionQuestions?: DecisionQuestion[];
+  subWorkflowId?: string;
+  subWorkflowName?: string;
+  variableBindings?: SubWorkflowBinding[];
+  outputVariableName?: string;
 }
 
 export interface WorkflowNode {
@@ -116,6 +132,12 @@ export interface NodeRunState {
   decisionEngine?: DecisionEngine;
   decisionThreshold?: number;
   decisionResults?: DecisionAnswerResult[];
+  subWorkflowSteps?: Array<{
+    nodeTitle: string;
+    nodeType: NodeType;
+    status: NodeStatus;
+    durationMs?: number;
+  }>;
 }
 
 export interface ExecutionLogEntry {
