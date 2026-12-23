@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, CheckCircle2, Play, Square, X } from "lucide-react";
+import { AlertCircle, CheckCircle2, Play, RotateCcw, Square, X } from "lucide-react";
 import { CodeExportView } from "./components/CodeExportView";
 import { ExecutionPanel } from "./components/ExecutionPanel";
 import { NodeInspector } from "./components/NodeInspector";
@@ -1425,6 +1425,149 @@ export default function App() {
     [activeWorkflow, executeSingleNode, isRunning, runStates]
   );
 
+  const failedNodeCount = useMemo(
+    () =>
+      activeWorkflow.nodes.filter((n) => runStates[n.id]?.status === "error")
+        .length,
+    [activeWorkflow.nodes, runStates]
+  );
+
+  const handleRetryFailed = useCallback(async () => {
+    if (isRunning) return;
+    const failedSet = new Set(
+      activeWorkflow.nodes
+        .filter((n) => runStates[n.id]?.status === "error")
+        .map((n) => n.id)
+    );
+    if (failedSet.size === 0) return;
+
+    const { levels, hasCycle } = getTopologicalLevels(
+      activeWorkflow.nodes,
+      activeWorkflow.edges
+    );
+    if (hasCycle) {
+      setNotice({
+        type: "error",
+        text: "Workflow contains a cycle. Remove circular connections before retrying.",
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setIsRunning(true);
+    setNotice(null);
+
+    // Queue only failed nodes; preserve all completed outputs
+    setRunStates((prev) => {
+      const next = { ...prev };
+      for (const id of failedSet) {
+        next[id] = { status: "queued" };
+      }
+      return next;
+    });
+
+    const outputsByNode = new Map<string, string>();
+    const inputVariables: Record<string, string> = {};
+
+    for (const n of activeWorkflow.nodes) {
+      const st = runStates[n.id];
+      if (!failedSet.has(n.id) && st?.status === "completed" && st.output) {
+        outputsByNode.set(n.id, st.output);
+        if (
+          (n.type === "subworkflow" ||
+            n.type === "webhook" ||
+            n.type === "code") &&
+          n.data.outputVariableName?.trim()
+        ) {
+          inputVariables[n.data.outputVariableName.trim()] = st.output;
+        }
+      }
+      if (n.type === "input") {
+        const key = n.data.variableName || "topic";
+        inputVariables[key] = n.data.inputValue || "";
+        if (!outputsByNode.has(n.id) && n.data.inputValue) {
+          outputsByNode.set(n.id, n.data.inputValue);
+        }
+      }
+    }
+
+    const failedLevels = levels
+      .map((wave) => wave.filter((n) => failedSet.has(n.id)))
+      .filter((wave) => wave.length > 0);
+    const failedOrder = failedLevels.flat();
+
+    const inputNodeMode = activeWorkflow.nodes.find((n) => n.type === "input")
+      ?.data.inputExecutionMode;
+    const isParallel =
+      (activeWorkflow.executionMode ?? inputNodeMode ?? "sequential") ===
+      "parallel";
+
+    try {
+      if (isParallel) {
+        for (const wave of failedLevels) {
+          if (controller.signal.aborted) break;
+          const results = await Promise.all(
+            wave.map(async (node) => ({
+              node,
+              result: await executeSingleNode({
+                node,
+                workflow: activeWorkflow,
+                outputsByNode,
+                inputVariables,
+                controller,
+              }),
+            }))
+          );
+          const failed = results.find((r) => !r.result.ok);
+          if (failed) {
+            setNotice({
+              type: "error",
+              text: `${failed.node.data.title}: ${failed.result.error || "Retry failed."}`,
+            });
+            return;
+          }
+        }
+      } else {
+        for (const node of failedOrder) {
+          if (controller.signal.aborted) break;
+          const result = await executeSingleNode({
+            node,
+            workflow: activeWorkflow,
+            outputsByNode,
+            inputVariables,
+            controller,
+          });
+          if (!result.ok) {
+            setNotice({
+              type: "error",
+              text: `${node.data.title}: ${result.error || "Retry failed."}`,
+            });
+            return;
+          }
+        }
+      }
+
+      if (!controller.signal.aborted) {
+        setNotice({
+          type: "success",
+          text: `Retried ${failedOrder.length} failed ${failedOrder.length === 1 ? "step" : "steps"}.`,
+        });
+      }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name !== "AbortError") {
+        setNotice({
+          type: "error",
+          text:
+            err instanceof Error ? err.message : "Failed step retry failed.",
+        });
+      }
+    } finally {
+      abortRef.current = null;
+      setIsRunning(false);
+    }
+  }, [activeWorkflow, executeSingleNode, isRunning, runStates]);
+
   const orderedNodes = useMemo(() => {
     const { order, hasCycle } = getTopologicalOrder(
       activeWorkflow.nodes,
@@ -1626,8 +1769,26 @@ export default function App() {
           })}
         </nav>
 
-        {/* Zone 3: Single Primary Action */}
-        <div className="shrink-0">
+        {/* Zone 3: Primary Execution Actions */}
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRetryFailed}
+            disabled={isRunning || failedNodeCount === 0}
+            title={
+              failedNodeCount > 0
+                ? `Retry ${failedNodeCount} failed ${failedNodeCount === 1 ? "node" : "nodes"}`
+                : "No failed nodes to retry"
+            }
+            className={`inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 disabled:cursor-not-allowed disabled:opacity-45 ${
+              failedNodeCount > 0 && !isRunning
+                ? "border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-950/70"
+                : "border-slate-200 bg-white text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400"
+            }`}
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            {failedNodeCount > 0 ? `Retry (${failedNodeCount})` : "Retry"}
+          </button>
           <button
             type="button"
             onClick={handleRunCrew}
